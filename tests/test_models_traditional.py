@@ -93,7 +93,8 @@ def test_shared_backtest_runs_both_traditional_feature_modes(monkeypatch):
     values = np.arange(len(index))
     dataset = Dataset(
         target=pd.Series(1000 + 100 * np.sin(values / 25), index=index, name="wind_MW"),
-        weather=pd.DataFrame({"weather": np.cos(values / 18)}, index=index),
+        weather=pd.DataFrame({f"weather{suffix}": np.cos(values / 18) for suffix in ("", "_previous_day1", "_previous_day2")},
+                             index=index),
     )
     monkeypatch.setitem(
         config.TRADITIONAL_MODEL_PARAMETERS,

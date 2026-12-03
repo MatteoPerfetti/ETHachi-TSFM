@@ -18,7 +18,7 @@ import pandas as pd
 import config
 from logger import logger
 from src.baselines import Persistence
-from src.dataset import Dataset, RollingHorizon
+from src.dataset import Dataset, RollingHorizon, training_covariates
 from src.ensembles import DEFAULT_PARAMETERS as ENSEMBLE_PARAMETERS
 from src.ensembles import build_ensemble
 from src.forecast import STEP, Forecaster, ForecastRequest
@@ -161,8 +161,8 @@ def build_request(dataset: Dataset, horizon: RollingHorizon, context_steps: int,
     if not covariates:
         return ForecastRequest(horizon.issue_time, horizon.valid_times, context)
     return ForecastRequest(horizon.issue_time, horizon.valid_times, context,
-                           past_covariates=dataset.weather.loc[context.index, covariates],
-                           future_covariates=dataset.weather.loc[horizon.future_times, covariates])
+                           past_covariates=horizon.covariates(dataset.weather, covariates, context.index),
+                           future_covariates=horizon.covariates(dataset.weather, covariates, horizon.future_times))
 
 
 def run_backtest(dataset: Dataset, model_keys: list[str], settings: BacktestSettings | None = None) -> BacktestResult:
@@ -223,7 +223,8 @@ def run_backtest(dataset: Dataset, model_keys: list[str], settings: BacktestSett
     for forecaster in forecasters:
         covariates = settings.covariates if forecaster.uses_covariates else None
         start = time.perf_counter()
-        forecaster.fit(dataset.target.loc[train], dataset.weather.loc[train, covariates] if covariates else None)
+        forecaster.fit(dataset.target.loc[train],
+                       training_covariates(dataset.weather.loc[train], covariates, settings.issue_time) if covariates else None)
         fit_seconds = time.perf_counter() - start
 
         requests = [build_request(dataset, horizon, context_steps[forecaster.name], covariates)

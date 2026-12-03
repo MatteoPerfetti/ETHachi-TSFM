@@ -69,13 +69,13 @@ COVARIATES = True
 TSFM_USE_COVARIATES = True
 TSFM_COVARIATES = {
     "wind": [
-        "wind_speed_10m_mean",
-        "wind_speed_80m_mean",
-        "wind_speed_120m_mean",
-        "wind_speed_180m_mean",
-        "wind_gusts_10m_mean",
-        "wind_sin_120m_mean",
-        "wind_cos_120m_mean",
+        "weather_wind_speed_10m_mean",
+        "weather_wind_speed_80m_mean",
+        "weather_wind_speed_120m_mean",
+        "weather_wind_speed_180m_mean",
+        "weather_wind_gusts_10m_mean",
+        "weather_wind_sin_120m_mean",
+        "weather_wind_cos_120m_mean",
     ],
     "solar": [
         "weather_direct_radiation",

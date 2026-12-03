@@ -114,7 +114,8 @@ def test_backtest_runs_ensemble_dependencies_without_exposing_them(monkeypatch):
     values = np.arange(len(index))
     dataset = Dataset(
         target=pd.Series(1000 + 100 * np.sin(values / 25), index=index, name="wind_MW"),
-        weather=pd.DataFrame({"weather": np.cos(values / 18)}, index=index),
+        weather=pd.DataFrame({f"weather{suffix}": np.cos(values / 18) for suffix in ("", "_previous_day1", "_previous_day2")},
+                             index=index),
     )
     monkeypatch.setattr(config, "ENSEMBLE_BASE_MODELS", ["xgboost", "lightgbm"])
     monkeypatch.setitem(
