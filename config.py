@@ -96,7 +96,7 @@ TSFM_COVARIATES = {
         "weather_wind_speed_180m_max",
         "weather_wind_gusts_10m_max",
         "weather_wind_sin_120m_max",
-        "weather_wind_cos_120m_min",
+        "weather_wind_cos_120m_max",
     ],
     "solar": [
         "weather_direct_radiation",
