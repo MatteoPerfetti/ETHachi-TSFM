@@ -129,9 +129,9 @@ scp "<username>@euler.ethz.ch:~/ETHachi-TSFM/results/wind_ctx2880_*" results\
 .\.venv\Scripts\python.exe -m mlflow ui --backend-store-uri sqlite:///results/mlflow.db --port 5000
 ```
 
-## Covariate and PCA experiments (Timestral and TimesFM-3 LoRA)
+## Covariate and PCA experiments (Chronos-2, Timestral and TimesFM-3 LoRA)
 
-Six trainings with the settings of `tm-w-c30-lr1e-4-s500` (30-day context, lr 1e-4 linear, `weeks` validation every
+Four trainings with the best settings so far (`ch-w-c30` and `tm-w-c30`: 30-day context, lr 1e-4 linear, `weeks` validation every
 50 steps, patience 5, 0.4% minimum improvement, 500 steps, rank 8, batch 8), each followed by 2025 evaluations at
 2880 and 5760 steps that start only if the training job passed `euler/check_run.py` (completed, learning rate 1e-4,
 the requested covariates and PCA). The runs and their walltimes are listed in the script.
@@ -141,7 +141,7 @@ cd ~/ETHachi-TSFM
 git fetch && git checkout Chronos-finetuning && git pull
 uv sync                                                   # if uv.lock changed
 DRY_RUN=1 bash euler/queue_covariate_experiments.sh      # prints the sbatch commands, submits nothing
-bash euler/queue_covariate_experiments.sh                # checks code, data and weights, then queues 18 jobs
+bash euler/queue_covariate_experiments.sh                # checks code, data and weights, then queues 12 jobs
 squeue -u $USER
 ```
 
