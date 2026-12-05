@@ -130,7 +130,7 @@ BACKTEST_PLOT_MODELS = None
 # ==========================================
 USE_CROSS_VALIDATION = False
 TRAIN_START = "2024-03-01T00:00:00Z"
-TRAIN_END = "2025-03-01T00:00:00Z"
+TRAIN_END = "2025-02-28T23:45:00Z"
 TEST_START = "2025-03-01T00:00:00Z"
 TEST_END = "2026-03-01T00:00:00Z"
 
@@ -174,7 +174,7 @@ TREE_SELECTION_CALENDAR = False
 # ==========================================
 # ------------- Data sources --------------
 # ==========================================
-DATA_START = "2024-03-01T00:00:00Z"
+DATA_START = "2024-02-26T00:00:00Z"
 DATA_END = "2026-03-01T00:00:00Z"
 DATA_DIR = Path(__file__).resolve().parent / "data"
 INPUTS_DIR = DATA_DIR / "inputs"
