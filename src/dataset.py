@@ -23,6 +23,29 @@ class Dataset:
     weather: pd.DataFrame    # weather covariates, directions sin/cos encoded
 
 
+def run_suffixes_for_leads(leads: pd.TimedeltaIndex) -> np.ndarray:
+    """Column suffix of the weather run read at each lead: previous day 1 up to the limit, then day 2."""
+    previous_runs = config.OPENMETEO_SOURCES["previous_runs"]
+    _, day1, day2 = previous_runs["suffixes"]
+    return np.where(leads <= pd.Timedelta(hours=previous_runs["day1_max_lead_hours"]), day1, day2)
+
+
+def training_covariates(weather: pd.DataFrame, columns: list[str], issue_time: str) -> pd.DataFrame:
+    """Plain `columns` over the rows of `weather`, each row taken from the run a daily forecast issued at
+    `issue_time` ("HH:MM", UTC) would read for it.
+
+    `weather` must hold the run columns (<column>_previous_day1, <column>_previous_day2).
+    """
+    times = weather.index
+    leads = (times - times.normalize() - pd.Timedelta(f"{issue_time}:00")) % pd.Timedelta(days=1)
+    suffixes = run_suffixes_for_leads(leads)
+    selected = pd.DataFrame(index=times, columns=columns, dtype=float)
+    for suffix in np.unique(suffixes):
+        rows = suffixes == suffix
+        selected.loc[rows] = weather.loc[rows, [f"{column}{suffix}" for column in columns]].to_numpy()
+    return selected
+
+
 @dataclass(frozen=True)
 class RollingHorizon:
     """The window of one daily issue time: `steps` forecast timestamps from the issue time on, and the target
@@ -76,23 +99,24 @@ class RollingHorizon:
         """1 for the issue time itself, up to `steps`."""
         return np.arange(1, self.steps + 1)
 
-    def run_suffixes(self) -> np.ndarray:
-        """Column suffix of the weather run each valid time reads: previous day 1 up to the limit, then day 2."""
-        previous_runs = config.OPENMETEO_SOURCES["previous_runs"]
-        _, day1, day2 = previous_runs["suffixes"]
-        limit = pd.Timedelta(hours=previous_runs["day1_max_lead_hours"])
-        return np.where(self.valid_times - self.issue_time <= limit, day1, day2)
+    def run_suffixes(self, times: pd.DatetimeIndex | None = None) -> np.ndarray:
+        """Column suffix of the weather run each time (default: the valid times) reads: previous day 1 up to the
+        limit, then day 2."""
+        times = self.valid_times if times is None else times
+        return run_suffixes_for_leads(times - self.issue_time)
 
-    def covariates(self, weather: pd.DataFrame, columns: list[str]) -> pd.DataFrame:
-        """Plain `columns` over the valid times, each row taken from the run its lead allows.
+    def covariates(self, weather: pd.DataFrame, columns: list[str],
+                   times: pd.DatetimeIndex | None = None) -> pd.DataFrame:
+        """Plain `columns` over `times` (default: the valid times), each row taken from the run its lead allows.
 
         `weather` must hold the run columns (<column>_previous_day1, <column>_previous_day2).
         """
-        valid_times, suffixes = self.valid_times, self.run_suffixes()
-        selected = pd.DataFrame(index=valid_times, columns=columns, dtype=float)
+        times = self.valid_times if times is None else times
+        suffixes = self.run_suffixes(times)
+        selected = pd.DataFrame(index=times, columns=columns, dtype=float)
         for suffix in np.unique(suffixes):
-            times = valid_times[suffixes == suffix]
-            selected.loc[times] = weather.reindex(times)[[f"{column}{suffix}" for column in columns]].to_numpy()
+            rows = times[suffixes == suffix]
+            selected.loc[rows] = weather.reindex(rows)[[f"{column}{suffix}" for column in columns]].to_numpy()
         return selected
 
 
