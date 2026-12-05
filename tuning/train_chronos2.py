@@ -18,7 +18,8 @@ from torch import nn
 import config
 from src.forecast import STEP
 from src.metrics import rmse, winkler
-from src.tuning_data import VALIDATION_START, load_covariate_inputs, load_windows
+from src.pca import parse_pca_components
+from src.tuning_data import COVARIATE_SETS, VALIDATION_START, load_covariate_inputs, load_covariate_names, load_windows
 from src.tsfm_runs import finish_training, start_training, write_record
 
 
@@ -269,15 +270,15 @@ def train_with_peft(pipeline, training, validation, context, horizon, run_dir, a
 
 
 def training_covariates(args: argparse.Namespace) -> list[str]:
-    """Weather columns used in training: none, or config.TSFM_COVARIATES['wind'] (the backtest's default inputs)."""
-    return list(config.TSFM_COVARIATES["wind"]) if getattr(args, "covariates", "none") == "config" else []
+    """Weather columns used in training: a covariate set of src/tuning_data.py (none, config, dwd or all)."""
+    return load_covariate_names(getattr(args, "covariates", "none"))
 
 
 def train(args: argparse.Namespace) -> Path:
     run_dir = config.BACKTEST_RESULTS_DIR / "finetuning" / "chronos2" / args.run_id
     record = start_training(run_dir, "chronos2", args, BASE_CHECKPOINT, BASE_REVISION,
                             "finetuned-ckpt" if args.backend == "peft" else "adapter.safetensors",
-                            covariates=training_covariates(args))
+                            covariates=training_covariates(args), pca_components=getattr(args, "pca", None))
     try:
         return _train(args, run_dir, record)
     except BaseException as exc:
@@ -308,13 +309,17 @@ def _train(args: argparse.Namespace, run_dir: Path, record: dict) -> Path:
         raise ValueError("Training with covariates needs --backend peft")
     weeks = getattr(args, "validation", "december") == "weeks"
     if weeks and not covariates:
-        raise ValueError("--validation weeks needs --covariates config")
+        raise ValueError("--validation weeks needs covariates")
     validation_context = (int(pd.Timedelta(days=args.validation_context_days) / STEP) if weeks else context)
     if weeks and next_day_steps(horizon) is None:
         raise ValueError("--validation weeks selects on D+1, which the forecast horizon does not reach")
+    inputs, pca_summary = [], {}
     if covariates:
         training, validation, origins = load_covariate_inputs(context, horizon, covariates,
-                                                              "weeks" if weeks else "december", validation_context)
+                                                              "weeks" if weeks else "december", validation_context,
+                                                              pca_components=record.get("pca_components"),
+                                                              pca_summary=pca_summary)
+        inputs = list(training[0]["past_covariates"])   # the raw covariates, or their principal components
         window_count = len(training[0]["target"]) - context - horizon + 1
     else:
         training, validation, origins = load_windows(context, horizon)
@@ -325,7 +330,7 @@ def _train(args: argparse.Namespace, run_dir: Path, record: dict) -> Path:
     baseline = evaluate(pipeline, validation, validation_context, args.batch_size)
     print(f"{window_count:,} training windows, {len(validation)} validation origins "
           f"({'held-out weeks' if weeks else 'December'}, {validation_context} context steps), "
-          f"{context} training context steps, {horizon} forecast steps, covariates {covariates or 'none'}, {device}",
+          f"{context} training context steps, {horizon} forecast steps, {len(covariates)} covariates as {len(inputs)} inputs, {device}",
           flush=True)
     print(f"Zero-shot validation: {baseline}", flush=True)
     metadata = {**record, "base_checkpoint": BASE_CHECKPOINT, "base_revision": BASE_REVISION,
@@ -340,7 +345,8 @@ def _train(args: argparse.Namespace, run_dir: Path, record: dict) -> Path:
                 "rank": args.rank, "alpha": 2 * args.rank, "seed": args.seed,
                 "steps": args.steps, "batch_size": args.batch_size, "learning_rate": args.learning_rate,
                 "device": device, "zero_shot": baseline, "training_window_count": window_count,
-                "covariates": covariates, "context_days": args.context_days,
+                "covariates": covariates, "model_inputs": inputs, "pca": pca_summary or None,
+                "context_days": args.context_days,
                 "target_modules": list(TARGET_MODULES), "issue_time_utc": config.BACKTEST_ISSUE_TIME,
                 "latency_steps": 0, "optimizer": "AdamW", "weight_decay": 0.0,
                 "validation_interval_steps": (min(getattr(args, "validation_interval", None)
@@ -409,9 +415,13 @@ if __name__ == "__main__":
     parser.add_argument("--steps", type=int, default=200)
     parser.add_argument("--batch-size", type=int, default=8,
                         help="training windows per optimizer step (with covariates each window is 1 + C rows)")
-    parser.add_argument("--covariates", choices=("none", "config"), default="none",
-                        help="config: train with config.TSFM_COVARIATES['wind'] as known future covariates "
-                             "(PEFT backend only)")
+    parser.add_argument("--covariates", choices=COVARIATE_SETS, default="none",
+                        help="weather covariates as known future covariates (PEFT backend only): config = the 7 "
+                             "configured wind columns, dwd = every DWD column, all = DWD and the most recent "
+                             "Open-Meteo run (see src/tuning_data.py)")
+    parser.add_argument("--pca", type=parse_pca_components, default=None,
+                        help="condense the covariates by a PCA fitted on 2024, as the backtest does: none (default), a "
+                             "number of components or a share of explained variance, e.g. 0.95")
     parser.add_argument("--rank", type=int, default=8)
     parser.add_argument("--learning-rate", type=float, default=1e-5)
     parser.add_argument("--seed", type=int, default=42)
@@ -444,9 +454,11 @@ if __name__ == "__main__":
     if not math.isfinite(args.learning_rate) or args.learning_rate <= 0:
         parser.error("learning rate must be positive and finite")
     if args.covariates != "none" and args.backend != "peft":
-        parser.error("--covariates config needs --backend peft")
+        parser.error("--covariates needs --backend peft")
+    if args.pca is not None and args.covariates == "none":
+        parser.error("--pca needs covariates")
     if args.validation == "weeks" and args.covariates == "none":
-        parser.error("--validation weeks needs --covariates config")
+        parser.error("--validation weeks needs covariates")
     if args.validation_context_days < 1:
         parser.error("--validation-context-days must be positive")
     print(f"Saved and verified {train(args)}", flush=True)

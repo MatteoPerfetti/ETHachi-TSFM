@@ -1,22 +1,20 @@
 #!/bin/bash
-# Queue the covariate + PCA experiments: 6 LoRA trainings (30-day context, the tm-w-c30-lr1e-4-s500 settings), then
-# a 2025 evaluation of each adapter (with its zero-shot model) at 30 and 60 days, which starts only if its training
-# job succeeded (check_run.py: completed, learning rate 1e-4, requested covariates and PCA).
+# Queue the covariate + PCA experiments: 4 LoRA trainings with the best settings so far (ch-w-c30 and tm-w-c30:
+# 30-day context, lr 1e-4, weeks validation every 50 steps, patience 5, 0.4% minimum improvement, 500 steps, rank 8,
+# batch 8), then a 2025 evaluation of each adapter (with its zero-shot model, same origins) at 30 and 60 days, which
+# starts only if its training job succeeded (check_run.py: completed, learning rate 1e-4, requested covariates and PCA).
 #
 #   cd ~/ETHachi-TSFM && git pull && bash euler/queue_covariate_experiments.sh
 #
 # Runs (covariate sets: src/tuning_data.py):
+#   Chronos-2  ch-w-c30-all-pca95   all (102 columns) + PCA 0.95  -> 21 components
 #   Timestral  tm-w-c30-all-pca95   all (102 columns) + PCA 0.95  -> 21 components
-#              tm-w-c30-dwd-pca95   dwd (34 columns)  + PCA 0.95  -> 12 components
-#              tm-w-c30-dwd-raw     dwd (34 columns), raw
 #   TimesFM-3  tfm-w-c30            config (7 columns), raw
-#              tfm-w-c30-pca95      config (7 columns) + PCA 0.95 -> 3 components
 #              tfm-w-c30-all-pca95  all (102 columns) + PCA 0.95  -> 21 components
-# With the earlier tm-w-c30 (7 raw) and tm-pca (7 + PCA) runs this separates "more covariates" (7 / 34 / 102 under
-# PCA) from "PCA" (7 and 34 columns, raw vs PCA). 102 raw columns are out of reach (TimesFM: over 32 variates;
-# Timestral: about 13x the cost of tm-w-c30).
-# Walltimes are estimates: rows per window (target + inputs) scaled from tm-w-c30's 11.8 h on Euler; TIME_LIMIT_HOURS stops
-# training a few hours before the walltime and keeps the best adapter, so a slow job still completes.
+# References already evaluated: ch-w-c30 and tm-w-c30 (7 raw columns), tm-pca and ch-pca (7 columns + PCA).
+# Walltimes are estimates: rows per window (target + inputs) scaled from ch-w-c30 (5.5 h) and tm-w-c30 (11.8 h) on
+# Euler. TIME_LIMIT_HOURS (Timestral and TimesFM) stops training 3 h before the walltime and keeps the best adapter,
+# so a slow job still completes; the Chronos trainer has no such limit, hence its larger margin.
 # DRY_RUN=1 prints the sbatch commands without submitting.
 
 set -euo pipefail
@@ -30,13 +28,19 @@ TIMESFM_REVISION=43046b85ec22d584a13f8098c2ed39c889e129c2
 
 # run id | trainer script | covariates | PCA | walltime (h) | memory per CPU | evaluation walltime (h)
 RUNS=(
+  "ch-w-c30-all-pca95|train_chronos2_cov|all|0.95|36|8G|4"
   "tm-w-c30-all-pca95|train_timestral_cov|all|0.95|40|6G|5"
-  "tm-w-c30-dwd-pca95|train_timestral_cov|dwd|0.95|26|4G|4"
-  "tm-w-c30-dwd-raw|train_timestral_cov|dwd|none|60|8G|8"
   "tfm-w-c30|train_timesfm_cov|config|none|24|4G|3"
-  "tfm-w-c30-pca95|train_timesfm_cov|config|0.95|16|4G|2"
   "tfm-w-c30-all-pca95|train_timesfm_cov|all|0.95|60|6G|6"
 )
+
+family_of() {
+  case "$1" in
+    train_chronos2_cov) echo chronos2 ;;
+    train_timestral_cov) echo timestral_209m ;;
+    train_timesfm_cov) echo timesfm3 ;;
+  esac
+}
 
 submit() {
   if [ "${DRY_RUN:-0}" = "1" ]; then echo "sbatch $*" >&2; echo "$RANDOM"; else sbatch --parsable "$@"; fi
@@ -50,7 +54,7 @@ echo "Code: $(git rev-parse --abbrev-ref HEAD) at $(git rev-parse --short HEAD)"
 grep -q -- "--time-limit-hours" tuning/train_timesfm.py || { echo "This checkout has no TimesFM trainer: git pull" >&2; exit 1; }
 for name in "${RUNS[@]}"; do
   IFS="|" read -r run_id script _ <<< "$name"
-  family=$([ "$script" = "train_timesfm_cov" ] && echo timesfm3 || echo timestral_209m)
+  family=$(family_of "$script")
   if [ -e "results/finetuning/$family/$run_id" ]; then
     echo "results/finetuning/$family/$run_id already exists; remove it or change the run id." >&2; exit 1
   fi
@@ -73,7 +77,7 @@ mkdir -p results/euler_logs
 # --- queue ---
 for name in "${RUNS[@]}"; do
   IFS="|" read -r run_id script covariates pca hours memory eval_hours <<< "$name"
-  family=$([ "$script" = "train_timesfm_cov" ] && echo timesfm3 || echo timestral_209m)
+  family=$(family_of "$script")
   limit=$(( hours - 3 ))
   train=$(submit --time="${hours}:00:00" --mem-per-cpu="$memory" --job-name="${run_id}" \
           --export="ALL,$COMMON,COVARIATES=$covariates,PCA=$pca,TIME_LIMIT_HOURS=$limit" \

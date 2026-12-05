@@ -33,6 +33,12 @@ RANK=${6:-8}
 SEED=${7:-42}
 EVAL_CONTEXT_STEPS=${EVAL_CONTEXT_STEPS:-2880}
 VALIDATION=${VALIDATION:-december}
+# Weather covariates: config (the 7 configured columns), dwd (every DWD column) or all (DWD and the most recent
+# Open-Meteo run); PCA=0.95 (or a number of components) trains on their principal components, fitted on 2024.
+COVARIATES=${COVARIATES:-config}
+PCA=${PCA:-none}
+# EVAL=0 skips the evaluation at the end (euler/queue_covariate_experiments.sh evaluates in separate jobs).
+EVAL=${EVAL:-1}
 # Early stopping (weeks validation only): validate every VALIDATION_INTERVAL steps and stop after PATIENCE
 # validations in a row without a relative D+1 RMSE improvement of MIN_IMPROVEMENT (default: 250 steps without a
 # 0.4% gain; PATIENCE=0 = off). The best checkpoint is kept on any improvement.
@@ -50,12 +56,18 @@ export MKL_NUM_THREADS=$SLURM_CPUS_PER_TASK
 export HF_HUB_OFFLINE=1                  # weights were downloaded on the login node (see euler/README.md)
 
 echo "Training $RUN_ID: $CONTEXT_DAYS days, $STEPS steps, lr $LEARNING_RATE, batch $BATCH_SIZE, rank $RANK," \
-     "seed $SEED, validation $VALIDATION on $(hostname), started $(date)"
-.venv/bin/python -u -m tuning.train_chronos2 --run-id "$RUN_ID" --backend peft --covariates config \
+     "seed $SEED, validation $VALIDATION, covariates $COVARIATES, PCA $PCA on $(hostname), started $(date)"
+.venv/bin/python -u -m tuning.train_chronos2 --run-id "$RUN_ID" --backend peft --covariates "$COVARIATES" --pca "$PCA" \
     --context-days "$CONTEXT_DAYS" --steps "$STEPS" --batch-size "$BATCH_SIZE" --rank "$RANK" \
     --learning-rate "$LEARNING_RATE" --seed "$SEED" --validation "$VALIDATION" ${EARLY_STOP[@]+"${EARLY_STOP[@]}"} --device cpu
 
-echo "Evaluating $RUN_ID on 2025 with a $EVAL_CONTEXT_STEPS-step context, started $(date)"
-.venv/bin/python -u evaluate_tsfm.py --model chronos2 --adapter-run-id "$RUN_ID" --covariates config \
-    --context-steps "$EVAL_CONTEXT_STEPS" --device cpu
+# The run must be completed with the requested settings (a wrong learning rate would fail the job here).
+.venv/bin/python euler/check_run.py chronos2 "$RUN_ID" learning_rate="$LEARNING_RATE" \
+    covariates_set="$COVARIATES" pca="$PCA" context_days="$CONTEXT_DAYS" steps="$STEPS"
+
+if [ "$EVAL" = "1" ]; then
+    echo "Evaluating $RUN_ID on 2025 with a $EVAL_CONTEXT_STEPS-step context, started $(date)"
+    .venv/bin/python -u evaluate_tsfm.py --model chronos2 --adapter-run-id "$RUN_ID" --covariates "$COVARIATES" \
+        --context-steps "$EVAL_CONTEXT_STEPS" --device cpu
+fi
 echo "Finished $(date)"
