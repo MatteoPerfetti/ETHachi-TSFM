@@ -185,8 +185,8 @@ The legacy `main.py` run name reflects settings, e.g. `wind_ctx288_h156_lat0_cov
 | `src/dataset.py` | Adapter between extraction and forecasting: `load_dataset()` returns target and weather on a regular 15 min UTC grid. A new extraction strategy only needs changes here. |
 | `src/forecast.py` | Shared types: `ForecastRequest` (validated inputs of one forecast), `ForecastResult` (q10/q50/q90), `Forecaster` (interface of every model). |
 | `src/models_tsfm.py` | Inference adapters for Chronos-2, Timestral-209M and TimesFM-3: load weights once, batch requests, pass supported covariates, time inference. Fine-tuning is performed by the standalone trainers. |
-| `tuning/train_chronos2.py`, `tuning/train_timestral.py` | Independent LoRA training, optionally with the weather covariates, and adapter reload checks. |
-| `tuning/train_moirai.py`, `tuning/train_timesfm.py` | Placeholders for future training implementations. |
+| `tuning/train_chronos2.py`, `tuning/train_timestral.py`, `tuning/train_timesfm.py` | Independent LoRA training, optionally with the weather covariates, and adapter reload checks. |
+| `tuning/train_moirai.py` | Placeholder for a future training implementation. |
 | `src/tuning_data.py` | Training and validation windows for the LoRA trainers: wind-only tensors, or input dicts with the weather covariates (December or held-out-week validation). |
 | `src/tsfm_runs.py` | Local run manifests, atomic JSON writes and artifact fingerprints. |
 | `evaluate_tsfm.py` | Standalone command using the shared rolling backtest for one zero-shot TSFM, optionally paired with its LoRA adapter; wind-only or with the weather covariates. |
@@ -340,6 +340,7 @@ flowchart LR
 | `src/tuning_data.py` | Loads the aggregate wind target and builds training and December validation windows shared by both trainers. |
 | `tuning/train_chronos2.py` | Trains one Chronos-2 adapter using the custom or PEFT backend; evaluates zero-shot and tuned checkpoints and verifies adapter reload. |
 | `tuning/train_timestral.py` | Trains one Timestral-209M PEFT adapter using its normalized quantile loss and advancing frames; supports attention-only or attention-plus-MLP targets and its configurable optimizer schedule. |
+| `tuning/train_timesfm.py` | Trains one TimesFM-3 PEFT adapter. Training calls the undecorated `TimesFM3Torch.decode` (the library wraps it in `torch.no_grad`) with the inputs `predict_batch` builds, so training and inference share detrending, masks, CPM and stitching; the loss is the pinball loss over the 9 model quantiles with each window's errors divided by its context standard deviation. Targets: attention, attention plus feed-forward (default) or all including the residual blocks; `--lora-head` adds `output_head`. The TimesFM 3.0 weights have a non-commercial licence. |
 | `src/tsfm_runs.py` | Creates local run records, fingerprints data, captures selected package and Git information, and atomically updates JSON manifests. |
 | `src/models_tsfm.py` and `src/forecast.py` | Model-specific inference adapters and the shared request/result interface. Each TSFM library is imported when its model is loaded. |
 | `src/backtest.py` | Shared rolling evaluation: loads selected models, builds requests for common valid origins, collects forecasts and scores them. A saved adapter is a selectable model variant. |
@@ -348,7 +349,7 @@ flowchart LR
 
 The current standalone trainers use `wind_MW`, aggregated across Belgian regions, optionally with the weather covariates. Without covariates, training windows lie in January–November 2024 and the December 2024 daily origins at 09:00 UTC are used for validation and checkpoint selection. With covariates, `--validation weeks` (the Timestral default) trains on all of 2024 and validates on the 09:00 origins of days 1–7 of February–December with a 30-day context, keeping the checkpoint with the best D+1 RMSE. The default context is 288 steps (three days) and the horizon is 156 steps (39 hours). The proposed final holdout is 2025 after model and settings are fixed. Evaluation is rolling: later 2025 origins may use earlier observed 2025 values as history, while adapter weights remain fixed.
 
-The shared backtest builds a contiguous history for each origin. Zero-shot and adapter variants of the same model receive matching requests and use the adapter's recorded base revision. It records and skips origins without complete history or labels. The inference context length is independent of the context used during adapter training. The dashboard can pass its selected weather covariates during inference, and `evaluate_tsfm.py --covariates config` does the same from the command line. Chronos-2 and Timestral adapters can be trained with the weather covariates (`--covariates config`); such an adapter must be evaluated with exactly those covariates and with the covariate PCA off. Retrieval or RAFT-style context policies are not yet implemented; a non-contiguous context will need a suitable request contract.
+The shared backtest builds a contiguous history for each origin. Zero-shot and adapter variants of the same model receive matching requests and use the adapter's recorded base revision. It records and skips origins without complete history or labels. The inference context length is independent of the context used during adapter training. The dashboard can pass its selected weather covariates during inference, and `evaluate_tsfm.py --covariates config` does the same from the command line. Chronos-2, Timestral and TimesFM-3 adapters can be trained with the weather covariates (`--covariates config`); Timestral and TimesFM-3 also take `--covariates dwd|all` and `--pca` (see below). Such an adapter must be evaluated with exactly those covariates; the backtest always gives it the PCA setting recorded in its `run.json` (none for adapters trained on raw covariates), whatever the PCA setting of the other models. Retrieval or RAFT-style context policies are not yet implemented; a non-contiguous context will need a suitable request contract.
 
 ### Model support
 
@@ -356,7 +357,7 @@ The shared backtest builds a contiguous history for each origin. Zero-shot and a
 |---|---|---|
 | Chronos-2 (`amazon/chronos-2`) | Implemented | Implemented; custom and PEFT adapters |
 | Timestral-209M (`mistralai/Timestral-209M`) | Implemented | Implemented; PEFT adapters |
-| TimesFM-3 (`google/timesfm-3.0-pytorch`) | Implemented | Training placeholder only |
+| TimesFM-3 (`google/timesfm-3.0-pytorch`) | Implemented | Implemented; PEFT adapters |
 | Moirai 1.1-R-Large (`Salesforce/moirai-1.1-R-large`) | Implemented on `origin/feature/moirai-1.1-r-large-zero-shot`; not integrated into this branch or `evaluate_tsfm.py` | Training placeholder only |
 
 Training losses are model-specific and are not directly comparable across Chronos and Timestral. Compare forecasts on matching origins using metrics in MW. December results used to choose a checkpoint are validation results, not independent holdout evidence.
@@ -414,7 +415,7 @@ $runId = "timestral-smoke-" + (Get-Date -Format "yyyyMMdd-HHmmss")
 .\.venv\Scripts\python.exe evaluate_tsfm.py --model timestral_209m --adapter-run-id $runId --start 2024-12-10T00:00:00Z --end 2024-12-11T00:00:00Z --device cpu
 ```
 
-The adapter commands compare zero-shot and the newly trained adapter on the same origin. `tuning/train_moirai.py` and `tuning/train_timesfm.py` are placeholders. Moirai zero-shot code exists on the feature branch described above but is not available in this branch's evaluator; Moirai and TimesFM training are not implemented here.
+The adapter commands compare zero-shot and the newly trained adapter on the same origin. `tuning/train_moirai.py` is a placeholder. Moirai zero-shot code exists on the feature branch described above but is not available in this branch's evaluator; Moirai training is not implemented here.
 
 ## Full training and evaluation
 
@@ -425,9 +426,22 @@ The standalone trainers use cached Belgian wind generation. Chronos-2 (PEFT back
 .\.venv\Scripts\python.exe -m tuning.train_chronos2 --backend peft --covariates config --context-days 30 --run-id chronos-cov30 --steps 200 --device cpu
 .\.venv\Scripts\python.exe -m tuning.train_timestral --run-id timestral-example --steps 200 --device cpu
 .\.venv\Scripts\python.exe -m tuning.train_timestral --covariates config --context-days 30 --learning-rate 1e-4 --steps 500 --validation-interval 50 --patience 5 --min-improvement 0.004 --run-id timestral-cov30 --device cpu
+.\.venv\Scripts\python.exe -m tuning.train_timesfm --covariates config --learning-rate 1e-4 --steps 500 --run-id timesfm-cov3 --device cpu
 ```
 
-With covariates, every training window is one Chronos group of 1 + 7 rows: the wind target and the 7 weather series, cut at the same timestamps (`context` steps of history, 156 future steps whose weather values are given to the model). Chronos draws the windows at random 15-minute cut points in January–November 2024 and computes the loss on the target row only. `--batch-size` counts windows; the trainer passes `batch_size * 8` rows to `Chronos2Pipeline.fit`. The 30-day context follows the context-length sweep (Chronos-2 RMSE 472.5 at 3 days, 334.1 at 30 days, 333.0 at 60 days). On Euler: `sbatch euler/train_chronos2_cov.sbatch <run-id> [steps] [context-days]` and `sbatch euler/train_timestral_cov.sbatch <run-id> [steps] [context-days] [lr]` train and then evaluate 2025 with a 30-day context (see `euler/README.md`). Timestral reads covariates by position; the backtest gives an adapter its training order, so the request columns are picked by name.
+**Covariate sets and PCA** (Timestral and TimesFM-3 trainers, `evaluate_tsfm.py`; see `src/tuning_data.py`):
+
+| `--covariates` | Columns | PCA 0.95 on 2024 |
+|---|---|---|
+| `config` | the 7 columns of `config.TSFM_COVARIATES["wind"]` | 3 components (97.9%) |
+| `dwd` | every DWD column (34): temperature, humidity, pressures, wind speed, direction (sin/cos) and gusts, mean and spatial std | 12 components |
+| `all` | `dwd` plus the most recent Open-Meteo run (`weather_*`, 68 columns): 102 | 21 components |
+
+The Open-Meteo previous-run columns are never used: `_previous_day1` read over the whole 39 h horizon was published after the 09:00 issue time for leads beyond 15 h, and `_previous_day2` is missing until 2024-02-17. The column list is sorted and saved in `run.json` (`covariates`, plus `model_inputs`: the raw columns or `pc_1`...). `--pca none|<components>|<share of variance>` fits the PCA exactly as the backtest does (`src/pca.py`, 2024 rows with every covariate), and `run.json` records the setting (`pca_components`) and the fit (`pca`: components, explained variance, rows). TimesFM-3 was trained with at most 32 variates (target included), so its trainer refuses more than 31 inputs: use `--pca` with `all`.
+
+`compare_backtests.py` compares saved backtests at their common origins: paired daily differences of RMSE and Winkler80, for D+1 and the whole horizon, with a 7-day moving-block bootstrap (95% interval and the share of resamples where the candidate is better). The covariate experiments on Euler are queued by `euler/queue_covariate_experiments.sh` (see `euler/README.md`).
+
+With covariates, every training window is one Chronos group of 1 + 7 rows: the wind target and the 7 weather series, cut at the same timestamps (`context` steps of history, 156 future steps whose weather values are given to the model). Chronos draws the windows at random 15-minute cut points in January–November 2024 and computes the loss on the target row only. `--batch-size` counts windows; the trainer passes `batch_size * 8` rows to `Chronos2Pipeline.fit`. The 30-day context follows the context-length sweep (Chronos-2 RMSE 472.5 at 3 days, 334.1 at 30 days, 333.0 at 60 days). On Euler: `sbatch euler/train_chronos2_cov.sbatch <run-id> [steps] [context-days]` and `sbatch euler/train_timestral_cov.sbatch <run-id> [steps] [context-days] [lr]` train and then evaluate 2025 with a 30-day context (see `euler/README.md`). Timestral and TimesFM-3 read covariates by position; the backtest gives an adapter its training order, so the request columns are picked by name.
 
 New runs under `results/finetuning/<model>/<run-id>/` record arguments, data fingerprint, base revision, split, scores, adapter path and reload verification. `run.json` has a status; only a completed run with a reload check can be evaluated. Existing verified run records and both Chronos adapter formats remain supported. A run interrupted before completion may remain `running` and must not be reused.
 

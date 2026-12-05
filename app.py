@@ -153,8 +153,8 @@ def new_backtest_form(expanded: bool) -> None:
                                         key=f"covariates_{target}")
             st.caption("Selected weather is supplied at forecast time to models that support it. Clear the selection for wind-only forecasts. Historical future weather is an oracle, not an archived forecast.")
             use_pca = st.checkbox("Condense the weather inputs with PCA", value=config.PCA_N_COMPONENTS is not None,
-                                  help=f"config.PCA_N_COMPONENTS = {config.PCA_N_COMPONENTS}. LoRA adapters trained "
-                                       "on the raw weather inputs need it off.")
+                                  help=f"config.PCA_N_COMPONENTS = {config.PCA_N_COMPONENTS}, for the zero-shot and traditional "
+                                       "models. A LoRA adapter always gets the PCA setting it was trained with.")
             submitted = st.form_submit_button("Run comparison", type="primary")
         st.caption("Each backtest is saved separately. Training does not start a backtest automatically. "
                    "Use validation dates to compare settings; reserve the 2025 holdout for the final comparison.")
@@ -164,9 +164,6 @@ def new_backtest_form(expanded: bool) -> None:
             return
         if start_date > end_date:
             st.sidebar.error("The first issue date must not be after the last issue date.")
-            return
-        if use_pca and any(adapters.get(m, {}).get("covariates") for m in models):
-            st.sidebar.error("The selected LoRA adapters were trained on the raw weather inputs: turn PCA off.")
             return
         settings = BacktestSettings(test_start=pd.Timestamp(start_date, tz="UTC").isoformat(),
                                     test_end=(pd.Timestamp(end_date, tz="UTC") + pd.Timedelta(days=1)).isoformat(),
@@ -382,7 +379,7 @@ def training_form() -> None:
     st.caption("Train a new LoRA adapter on wind, optionally with the weather covariates of config.py; "
                "an adapter trained with covariates must be evaluated with exactly those covariates.")
     with st.form("training_form"):
-        family = st.selectbox("Model to fine-tune", ["chronos2", "timestral_209m"], format_func=lambda x: {"chronos2": "Chronos-2", "timestral_209m": "Timestral-209M"}[x])
+        family = st.selectbox("Model to fine-tune", ["chronos2", "timestral_209m", "timesfm3"], format_func=lambda x: {"chronos2": "Chronos-2", "timestral_209m": "Timestral-209M", "timesfm3": "TimesFM-3 (non-commercial weights)"}[x])
         run_id = st.text_input("Unique training run name", help="Letters, digits, hyphens and underscores.")
         context = st.number_input("Training context [days]", min_value=1, max_value=30, value=3)
         steps = st.number_input("Optimizer steps", min_value=1, max_value=100000, value=200)
@@ -405,7 +402,7 @@ def training_form() -> None:
         if run_dir.exists() or log_path.exists():
             st.error("This run name already exists. Choose a new name.")
             return
-        module = "tuning.train_chronos2" if family == "chronos2" else "tuning.train_timestral"
+        module = {"chronos2": "tuning.train_chronos2", "timestral_209m": "tuning.train_timestral", "timesfm3": "tuning.train_timesfm"}[family]
         cmd = [sys.executable, "-u", "-m", module, "--run-id", run_id, "--context-days", str(context), "--steps", str(steps), "--batch-size", str(batch_size), "--rank", str(rank), "--learning-rate", str(learning_rate), "--seed", str(seed), "--device", device]
         if family == "chronos2": cmd.extend(["--backend", "peft"])
         if with_covariates:

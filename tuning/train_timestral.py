@@ -17,7 +17,8 @@ from timestral.scaler import advancing_block_frames
 import config
 from src.forecast import STEP
 from src.metrics import rmse, winkler
-from src.tuning_data import VALIDATION_START, load_covariate_inputs, load_windows
+from src.pca import parse_pca_components
+from src.tuning_data import COVARIATE_SETS, VALIDATION_START, load_covariate_inputs, load_covariate_names, load_windows
 from src.tsfm_runs import finish_training, start_training, write_record
 
 
@@ -161,9 +162,9 @@ def training_batch(windows: torch.Tensor, labels: torch.Tensor | None, indices: 
 
 def train(args: argparse.Namespace) -> Path:
     run_dir = config.BACKTEST_RESULTS_DIR / "finetuning" / "timestral_209m" / args.run_id
-    covariates = list(config.TSFM_COVARIATES["wind"]) if getattr(args, "covariates", "none") == "config" else []
+    covariates = load_covariate_names(getattr(args, "covariates", "none"))
     record = start_training(run_dir, "timestral_209m", args, BASE_CHECKPOINT, BASE_REVISION, "finetuned-ckpt",
-                            covariates=covariates)
+                            covariates=covariates, pca_components=getattr(args, "pca", None))
     try:
         return _train(args, run_dir, record)
     except BaseException as exc:
@@ -194,19 +195,23 @@ def _train(args: argparse.Namespace, run_dir: Path, run_record: dict) -> Path:
     weeks = validation_scheme in ("weeks", "weeks-loss")
     validation_context = int(pd.Timedelta(days=30) / STEP) if weeks else context
     train_weather = validation_weather = d1 = labels = None
+    inputs, pca_summary = [], {}
     if covariates:
         series, held_out, origins = load_covariate_inputs(context, horizon, covariates,
                                                           validation=validation_scheme,
-                                                          validation_context=validation_context)
-        windows, train_weather, eligible = covariate_windows(series[0], covariates, context, horizon)
+                                                          validation_context=validation_context,
+                                                          pca_components=run_record.get("pca_components"),
+                                                          pca_summary=pca_summary)
+        inputs = list(series[0]["past_covariates"])   # the raw covariates, or their principal components
+        windows, train_weather, eligible = covariate_windows(series[0], inputs, context, horizon)
         labels = label_windows(series[0], context, horizon)
         validation =torch.from_numpy(np.stack([window["target"] for window in held_out]))
         validation_weather = torch.from_numpy(np.stack([
-            [window["past_covariates"][name] for name in covariates] for window in held_out
+            [window["past_covariates"][name] for name in inputs] for window in held_out
         ]))
     else:
         if weeks:
-            raise ValueError("Weeks validation requires --covariates config")
+            raise ValueError("Weeks validation requires covariates")
         windows, validation, origins = load_windows(context, horizon)
         eligible = torch.arange(len(windows))
     if weeks:
@@ -252,12 +257,17 @@ def _train(args: argparse.Namespace, run_dir: Path, run_record: dict) -> Path:
     sampler = torch.Generator().manual_seed(args.seed)
     print(f"{len(eligible):,} training windows, {len(origins)} {validation_scheme} validation origins, "
           f"{context} training and {validation_context} validation context steps, "
-          f"{horizon} forecast steps, {len(covariates)} covariates, {device}", flush=True)
+          f"{horizon} forecast steps, {len(covariates)} covariates as {len(inputs)} inputs, {device}", flush=True)
     print(f"Zero-shot validation: {baseline}", flush=True)
 
     checkpoint = run_dir / "finetuned-ckpt"
     best, reference, history, bad_evaluations, stopped_at = None, None, [], 0, None
+    time_limit, stopped_reason = getattr(args, "time_limit_hours", None), None
     for step in range(1, args.steps + 1):
+        if time_limit and best is not None and time.perf_counter() - start > time_limit * 3600:
+            stopped_at, stopped_reason = step - 1, f"time limit of {time_limit} h"
+            print(f"Stopping before step {step}: {stopped_reason} reached", flush=True)
+            break
         adapter.train()
         optimizer.zero_grad(set_to_none=True)
         batch_losses = []
@@ -288,7 +298,7 @@ def _train(args: argparse.Namespace, run_dir: Path, run_record: dict) -> Path:
             else:
                 bad_evaluations += 1
             if args.patience and bad_evaluations >= args.patience:
-                stopped_at = step
+                stopped_at, stopped_reason = step, "patience"
                 print(f"Early stopping at step {step}: {bad_evaluations} evaluations without a "
                       f"{args.min_improvement:.2%} improvement in {selection_metric}", flush=True)
                 break
@@ -305,6 +315,7 @@ def _train(args: argparse.Namespace, run_dir: Path, run_record: dict) -> Path:
               "training_window_count": len(eligible), "latency_steps": 0, "optimizer": "AdamW",
               "validation_context_steps": validation_context, "checkpoint_metric": selection_metric,
               "validation_interval_steps": validation_interval, "early_stopped_at_step": stopped_at,
+              "stopped_reason": stopped_reason, "model_inputs": inputs, "pca": pca_summary or None,
               "zero_shot": baseline, "best": best, "validation_history": history}
     manifest = run_dir / "run.json"
     run_record.update(record)
@@ -326,8 +337,16 @@ if __name__ == "__main__":
     parser.add_argument("--batch-size", type=int, default=8)
     parser.add_argument("--rank", type=int, default=8)
     parser.add_argument("--learning-rate", type=float, default=1e-5)
-    parser.add_argument("--covariates", choices=("none", "config"), default="none",
-                        help="config: use the configured wind weather covariates over context and horizon")
+    parser.add_argument("--covariates", choices=COVARIATE_SETS, default="none",
+                        help="weather covariates over context and horizon: config = the 7 configured wind columns, "
+                             "dwd = every DWD column, all = DWD and the most recent Open-Meteo run (see "
+                             "src/tuning_data.py)")
+    parser.add_argument("--pca", type=parse_pca_components, default=None,
+                        help="condense the covariates by a PCA fitted on 2024, as the backtest does: none (default), a "
+                             "number of components or a share of explained variance, e.g. 0.95")
+    parser.add_argument("--time-limit-hours", type=float, default=None,
+                        help="stop training (keeping the best adapter) once this many hours have passed, so a job "
+                             "with a walltime still saves and verifies its run")
     parser.add_argument("--validation", choices=("december", "weeks", "weeks-loss"),
                         help="defaults to weeks with covariates and December for target-only training; weeks-loss "
                              "hides the validation forecasts from the loss only, keeping them in training contexts")
@@ -361,6 +380,10 @@ if __name__ == "__main__":
         parser.error("warmup is available with --scheduler cosine")
     if args.scheduler == "quadratic" and not 0 < args.final_learning_rate <= args.learning_rate:
         parser.error("--final-learning-rate must be positive and at most --learning-rate")
+    if args.pca is not None and args.covariates == "none":
+        parser.error("--pca needs covariates")
+    if args.time_limit_hours is not None and args.time_limit_hours <= 0:
+        parser.error("--time-limit-hours must be positive")
     if args.validation in ("weeks", "weeks-loss") and args.covariates == "none":
-        parser.error(f"--validation {args.validation} requires --covariates config")
+        parser.error(f"--validation {args.validation} requires covariates")
     print(f"Saved and verified {train(args)}", flush=True)

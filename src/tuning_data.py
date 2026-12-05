@@ -24,6 +24,19 @@ from src.forecast import STEP
 
 
 VALIDATION_START = pd.Timestamp("2024-12-01T00:00:00Z")
+# Weather covariate sets of the trainers and evaluate_tsfm.py (--covariates):
+# - config: config.TSFM_COVARIATES["wind"], the 7 DWD wind columns
+# - dwd: every DWD column (no "weather_" prefix; see features.merge_dwd_weather)
+# - all: the DWD columns and the most recent Open-Meteo run ("weather_*" without a run suffix)
+# The Open-Meteo previous-run columns are left out: a "_previous_day1" value read over the whole 39 h horizon was
+# published after the 09:00 issue time for leads beyond 15 h (a leak), and the "_previous_day2" values are missing
+# until 2024-02-17. Both kept sets have the status of the 7 configured covariates (most recent forecast).
+COVARIATE_SETS = ("none", "config", "dwd", "all")
+OPEN_METEO_PREFIX = "weather_"
+# Training (2024) and the 2025 backtest read covariates up to here: the forecasts of 30-31 December 2025 are skipped
+# because the data ends on 31 December 23:45, and the weather has gaps only after this point.
+COVARIATES_COMPLETE_UNTIL = "2025-12-31T00:00:00Z"
+PREVIOUS_RUN_SUFFIXES = tuple(suffix for suffix in config.OPENMETEO_SOURCES["previous_runs"]["suffixes"] if suffix)
 VALIDATION_SCHEMES = ("december", "weeks", "weeks-loss")
 HELD_OUT_DAYS = 7  # "weeks": days 1-7 of every month are validation forecasts
 
@@ -63,10 +76,50 @@ def _chronos_input(target: pd.Series, weather: pd.DataFrame, covariates: list[st
             "future_covariates": {name: None for name in covariates}}
 
 
+def covariate_columns(choice: str, weather_columns) -> list[str]:
+    """The weather columns of a covariate set (COVARIATE_SETS), in a fixed order: the order a trained adapter reads.
+
+    "config" keeps the configured order; "dwd" and "all" are sorted by name (DWD first, then Open-Meteo for "all").
+    """
+    if choice not in COVARIATE_SETS:
+        raise ValueError(f"covariates must be one of {COVARIATE_SETS}, got {choice!r}")
+    if choice == "none":
+        return []
+    if choice == "config":
+        return list(config.TSFM_COVARIATES["wind"])
+    columns = list(weather_columns)
+    dwd = sorted(c for c in columns if not c.startswith(OPEN_METEO_PREFIX))
+    recent = sorted(c for c in columns if c.startswith(OPEN_METEO_PREFIX) and not c.endswith(PREVIOUS_RUN_SUFFIXES))
+    if not dwd or (choice == "all" and not recent):
+        raise ValueError(f"The weather data has no columns for the covariate set {choice!r}")
+    return dwd if choice == "dwd" else dwd + recent
+
+
+def condense_covariates(weather: pd.DataFrame, covariates: list[str], pca_components: int | float
+                        ) -> tuple[pd.DataFrame, list[str], dict]:
+    """Principal components of `covariates`, fitted exactly as the backtest fits them for a TSFM (TSFMAdapter.fit:
+    the rows of TRAIN_START up to one step before TRAIN_END that have every covariate), so an adapter is evaluated on
+    the components it was trained on. Rows missing a covariate stay NaN. Returns the components, their column names
+    and a summary for run.json."""
+    from src.pca import fit_covariate_pca
+
+    train = slice(pd.Timestamp(config.TRAIN_START), pd.Timestamp(config.TRAIN_END) - STEP)
+    pca = fit_covariate_pca(pca_components, weather.loc[train, covariates])
+    complete = weather[covariates].dropna()
+    summary = {"components": int(pca.pca.n_components_),
+               "explained_variance": float(pca.pca.explained_variance_ratio_.sum()),
+               "fit_rows": int(weather.loc[train, covariates].dropna().shape[0])}
+    return pca.transform(complete).reindex(weather.index), pca.component_columns, summary
+
+
 def build_covariate_inputs(target: pd.Series, weather: pd.DataFrame, context: int, horizon: int,
                            covariates: list[str], validation: str = "december",
-                           validation_context: int | None = None) -> tuple[list[dict], list[dict], list[pd.Timestamp]]:
+                           validation_context: int | None = None, pca_components: int | float | None = None,
+                           pca_summary: dict | None = None) -> tuple[list[dict], list[dict], list[pd.Timestamp]]:
     """Training series and validation windows with covariates (see the module docstring for the schemes).
+
+    With `pca_components`, the covariates are replaced by their principal components (keys pc_1, pc_2, ... in
+    past_covariates; see condense_covariates), and `pca_summary` (a dict) is filled with the fitted PCA.
 
     The training input is one continuous series: Chronos2Dataset draws random windows of `context` steps plus
     `horizon` steps from it, cutting target and covariates at the same timestamps. Each validation input covers
@@ -81,6 +134,10 @@ def build_covariate_inputs(target: pd.Series, weather: pd.DataFrame, context: in
     missing = sorted(set(covariates) - set(weather.columns))
     if missing:
         raise ValueError(f"Covariates not in the weather data: {missing}")
+    if pca_components is not None:
+        weather, covariates, summary = condense_covariates(weather, covariates, pca_components)
+        if pca_summary is not None:
+            pca_summary.update(summary)
     frame = weather[covariates].join(target.rename("__target__"), how="outer")
     if validation in ("weeks", "weeks-loss"):
         return _held_out_weeks(frame, context, horizon, covariates, validation_context or context,
@@ -147,11 +204,30 @@ def _held_out_weeks(frame: pd.DataFrame, context: int, horizon: int, covariates:
     return [_chronos_input(train["__target__"], train, covariates)], validation, origins
 
 
+def check_covariates_complete(weather: pd.DataFrame, covariates: list[str], start: str, end: str) -> None:
+    """Raise if a covariate has missing values in [start, end)."""
+    part = weather.loc[pd.Timestamp(start):pd.Timestamp(end) - STEP, covariates]
+    missing = part.isna().sum()
+    if missing.any():
+        raise ValueError(f"Covariates with missing values in {start}..{end}: {missing[missing > 0].to_dict()}")
+
+
 def load_covariate_inputs(context: int, horizon: int, covariates: list[str], validation: str = "december",
-                          validation_context: int | None = None) -> tuple[list[dict], list[dict], list[pd.Timestamp]]:
+                          validation_context: int | None = None, pca_components: int | float | None = None,
+                          pca_summary: dict | None = None) -> tuple[list[dict], list[dict], list[pd.Timestamp]]:
     """Wind target and weather exactly as the backtest sees them (src.dataset.load_dataset), as Chronos inputs."""
     from src.dataset import load_dataset
 
     dataset = load_dataset("wind")
+    check_covariates_complete(dataset.weather, covariates, config.TRAIN_START, COVARIATES_COMPLETE_UNTIL)
     return build_covariate_inputs(dataset.target, dataset.weather, context, horizon, covariates,
-                                  validation, validation_context)
+                                  validation, validation_context, pca_components, pca_summary)
+
+
+def load_covariate_names(choice: str) -> list[str]:
+    """The columns of a covariate set in the wind dataset (see covariate_columns)."""
+    if choice in ("none", "config"):
+        return covariate_columns(choice, [])
+    from src.dataset import load_dataset
+
+    return covariate_columns(choice, load_dataset("wind").weather.columns)

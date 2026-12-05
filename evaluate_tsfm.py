@@ -7,12 +7,18 @@ import pandas as pd
 import config
 from src.backtest import BacktestSettings, run_recorded_backtest
 from src.dataset import Dataset
+from src.pca import parse_pca_components
 from src.tsfm_runs import read_record, wind_path
+from src.tuning_data import COVARIATE_SETS, covariate_columns
 
 
 def evaluate(model_key: str, run_dir: Path | None, start: str, end: str,
-             context: int, horizon: int, device: str = "cpu", covariates: list[str] | None = None) -> Path:
-    """Rolling backtest of the zero-shot model (and the adapter); `covariates` are weather columns, [] = wind-only."""
+             context: int, horizon: int, device: str = "cpu", covariates: list[str] | None = None,
+             pca_components: int | float | None = None) -> Path:
+    """Rolling backtest of the zero-shot model (and the adapter); `covariates` are weather columns, [] = wind-only.
+
+    `pca_components` condenses the covariates of the zero-shot model; an adapter always gets the PCA setting it was
+    trained with (see src.backtest.load_forecaster)."""
     covariates = list(covariates or [])
     if model_key not in config.TSFM_MODELS:
         raise ValueError(f"Unsupported TSFM: {model_key}")
@@ -23,7 +29,7 @@ def evaluate(model_key: str, run_dir: Path | None, start: str, end: str,
         raise ValueError("Provide timezone-aware start and end, with start before end")
     if run_dir:
         record = read_record(run_dir)
-        if model_key not in ("chronos2", "timestral_209m") or record["base_checkpoint"] != config.MODELS_REGISTRY[model_key]["checkpoint"]:
+        if model_key not in ("chronos2", "timestral_209m", "timesfm3") or record["base_checkpoint"] != config.MODELS_REGISTRY[model_key]["checkpoint"]:
             raise ValueError("Adapter does not match the requested model")
         expected = config.BACKTEST_RESULTS_DIR / "finetuning" / model_key / run_dir.name
         if run_dir.resolve() != expected.resolve():
@@ -33,7 +39,7 @@ def evaluate(model_key: str, run_dir: Path | None, start: str, end: str,
                                 test_end=end.tz_convert("UTC").isoformat(),
                                 context_steps=context, horizon_steps=horizon,
                                 latency_steps=0, covariates=covariates, target_source="wind", device=device,
-                                pca_components=None)  # the adapters are trained on the raw covariates
+                                pca_components=pca_components if covariates else None)
     if covariates:
         from src.dataset import load_dataset
         dataset = load_dataset("wind")  # same target and weather as the dashboard and main.py
@@ -57,13 +63,26 @@ if __name__ == "__main__":
     parser.add_argument("--context-steps", type=int, default=288)
     parser.add_argument("--horizon-steps", type=int, default=156)
     parser.add_argument("--device", choices=("cpu", "cuda", "xpu"), default="cpu")
-    parser.add_argument("--covariates", choices=("none", "config"), default="none",
-                        help="config: pass config.TSFM_COVARIATES['wind'] to the models (needed for covariate adapters)")
+    parser.add_argument("--covariates", choices=COVARIATE_SETS, default="none",
+                        help="weather covariates of the models (see src/tuning_data.py); an adapter needs the set it "
+                             "was trained with")
+    parser.add_argument("--pca",
+                        help="PCA of the covariates for the zero-shot model: none, a number of components or a share "
+                             "of variance; defaults to the adapter's training setting, else none")
     args = parser.parse_args()
     run_id = args.adapter_run_id
     if run_id and (Path(run_id).name != run_id or run_id in (".", "..")):
         parser.error("run IDs must be directory names")
     path = (config.BACKTEST_RESULTS_DIR / "finetuning" / args.model / args.adapter_run_id
             if args.adapter_run_id else None)
-    covariates = list(config.TSFM_COVARIATES["wind"]) if args.covariates == "config" else []
-    print(f"Saved evaluation: {evaluate(args.model, path, args.start, args.end, args.context_steps, args.horizon_steps, args.device, covariates)}")
+    if args.covariates in ("none", "config"):
+        covariates = covariate_columns(args.covariates, [])
+    else:
+        from src.dataset import load_dataset
+        covariates = covariate_columns(args.covariates, load_dataset("wind").weather.columns)
+    try:
+        pca = (parse_pca_components(args.pca) if args.pca is not None
+               else read_record(path).get("pca_components") if path else None)
+    except ValueError as exc:
+        parser.error(str(exc))
+    print(f"Saved evaluation: {evaluate(args.model, path, args.start, args.end, args.context_steps, args.horizon_steps, args.device, covariates, pca)}")

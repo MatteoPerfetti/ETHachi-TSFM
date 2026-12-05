@@ -34,6 +34,10 @@ class TSFMAdapter(Forecaster):
     """
     model_key: str
     uses_covariates = True
+    # Training order of the raw covariates of a LoRA adapter, None for zero-shot. The models that read covariates by
+    # position (Timestral, TimesFM) pick the request columns by name in this order; with a PCA the model inputs are
+    # the components pc_1, pc_2, ... in their own order instead.
+    covariate_order: list[str] | None = None
 
     def __init__(self, device: str | None = None, batch_size: int = TSFM_BATCH_SIZE,
                  checkpoint: str | None = None, model: Any = None, name: str | None = None,
@@ -62,6 +66,8 @@ class TSFMAdapter(Forecaster):
         TODO fine-tuning: train the pretrained weights here on the history given by the backtest engine
         (target + covariates of the training period), then keep using `predict` unchanged.
         """
+        if covariates is not None and self.covariate_order is not None:
+            covariates = covariates[self.covariate_order]   # the PCA of an adapter: fitted in its training order
         self.pca = fit_covariate_pca(self.pca_components, covariates)
 
     def predict(self, requests: list[ForecastRequest]) -> list[ForecastResult]:
@@ -86,6 +92,12 @@ class TSFMAdapter(Forecaster):
         columns = {None if r.past_covariates is None else tuple(r.past_covariates.columns) for r in batch}
         if len(columns) > 1:
             raise ValueError("all requests in a batch must have the same covariate columns (or none)")
+
+    def _input_columns(self, request: ForecastRequest) -> list[str]:
+        """Covariate columns of a (PCA-transformed) request, in the order the model reads them."""
+        if getattr(self, "pca", None) is not None or self.covariate_order is None:
+            return list(request.past_covariates.columns)
+        return list(self.covariate_order)
 
     def _load(self, checkpoint: str) -> Any:
         raise NotImplementedError
@@ -152,9 +164,6 @@ class Chronos2Adapter(TSFMAdapter):
 class TimestralAdapter(TSFMAdapter):
     name = "Timestral-209M"
     model_key = "timestral_209m"
-    # Timestral reads covariates by position (axis C). A LoRA adapter sets its training order here, so the request
-    # columns are picked by name in that order; None keeps the request's own column order (zero-shot).
-    covariate_order: list[str] | None = None
 
     def _load(self, checkpoint: str) -> TimestralForecaster:
         from timestral import TimestralForecaster
@@ -170,7 +179,7 @@ class TimestralAdapter(TSFMAdapter):
 
         covariates = {}
         if batch[0].past_covariates is not None:
-            columns = self.covariate_order or list(batch[0].past_covariates.columns)
+            columns = self._input_columns(batch[0])
             if batch[0].future_covariates is not None:
                 covariates["known_covariates"] = np.stack([
                     np.concatenate([r.past_covariates[columns].to_numpy(np.float32),
@@ -206,12 +215,14 @@ class TimesFMAdapter(TSFMAdapter):
     def _predict_batch(self, batch: list[ForecastRequest]) -> list[dict[float, np.ndarray]]:
         contexts = [request.context.to_numpy(np.float32) for request in batch]
         covariates = {}
+        columns = None if batch[0].past_covariates is None else self._input_columns(batch[0])
         if batch[0].future_covariates is not None:
             covariates["past_future_covariates"] = [
-                np.concatenate([r.past_covariates.to_numpy(np.float32), r.future_covariates.to_numpy(np.float32)]).T
+                np.concatenate([r.past_covariates[columns].to_numpy(np.float32),
+                                r.future_covariates[columns].to_numpy(np.float32)]).T
                 for r in batch]
         elif batch[0].past_covariates is not None:
-            covariates["past_only_covariates"] = [r.past_covariates.to_numpy(np.float32).T for r in batch]
+            covariates["past_only_covariates"] = [r.past_covariates[columns].to_numpy(np.float32).T for r in batch]
 
         outputs = self.model.predict_batch(contexts, horizon=batch[0].model_horizon, return_quantiles=True,
                                            **covariates)
