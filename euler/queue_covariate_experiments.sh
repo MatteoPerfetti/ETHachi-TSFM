@@ -14,7 +14,9 @@
 # References already evaluated: ch-w-c30 and tm-w-c30 (7 raw columns), tm-pca and ch-pca (7 columns + PCA).
 # Walltimes are estimates: rows per window (target + inputs) scaled from ch-w-c30 (5.5 h) and tm-w-c30 (11.8 h) on
 # Euler. TIME_LIMIT_HOURS (Timestral and TimesFM) stops training 3 h before the walltime and keeps the best adapter,
-# so a slow job still completes; the Chronos trainer has no such limit, hence its larger margin.
+# so a slow job still completes; the Chronos trainer has no such limit, hence its larger margin. CPU timings
+# (batch 8, 30-day context): Timestral 71 s per step with 7 inputs, 124 s with 12; TimesFM-3 22 s with 3, 52 s
+# with 7; with 21 inputs both ran out of memory on a 31 GB machine, hence 8 CPUs x 8G for the PCA runs.
 # DRY_RUN=1 prints the sbatch commands without submitting.
 
 set -euo pipefail
@@ -29,9 +31,9 @@ TIMESFM_REVISION=43046b85ec22d584a13f8098c2ed39c889e129c2
 # run id | trainer script | covariates | PCA | walltime (h) | memory per CPU | evaluation walltime (h)
 RUNS=(
   "ch-w-c30-all-pca95|train_chronos2_cov|all|0.95|36|8G|4"
-  "tm-w-c30-all-pca95|train_timestral_cov|all|0.95|40|6G|5"
+  "tm-w-c30-all-pca95|train_timestral_cov|all|0.95|40|8G|5"
   "tfm-w-c30|train_timesfm_cov|config|none|24|4G|3"
-  "tfm-w-c30-all-pca95|train_timesfm_cov|all|0.95|60|6G|6"
+  "tfm-w-c30-all-pca95|train_timesfm_cov|all|0.95|60|8G|6"
 )
 
 family_of() {
