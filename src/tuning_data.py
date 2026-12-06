@@ -215,12 +215,14 @@ def check_covariates_complete(weather: pd.DataFrame, covariates: list[str], star
 def load_covariate_inputs(context: int, horizon: int, covariates: list[str], validation: str = "december",
                           validation_context: int | None = None, pca_components: int | float | None = None,
                           pca_summary: dict | None = None) -> tuple[list[dict], list[dict], list[pd.Timestamp]]:
-    """Wind target and weather exactly as the backtest sees them (src.dataset.load_dataset), as Chronos inputs."""
-    from src.dataset import load_dataset
+    """Wind target and weather exactly as the backtest sees them (src.dataset.load_dataset, each weather row read
+    from the run of the daily issue cycle, see training_covariates), as Chronos inputs."""
+    from src.dataset import load_dataset, training_covariates
 
     dataset = load_dataset("wind")
-    check_covariates_complete(dataset.weather, covariates, config.TRAIN_START, COVARIATES_COMPLETE_UNTIL)
-    return build_covariate_inputs(dataset.target, dataset.weather, context, horizon, covariates,
+    weather = training_covariates(dataset.weather, covariates, config.BACKTEST_ISSUE_TIME)
+    check_covariates_complete(weather, covariates, config.TRAIN_START, COVARIATES_COMPLETE_UNTIL)
+    return build_covariate_inputs(dataset.target, weather, context, horizon, covariates,
                                   validation, validation_context, pca_components, pca_summary)
 
 

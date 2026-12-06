@@ -116,6 +116,28 @@ def test_unknown_covariate_raises():
         build_covariate_inputs(target, weather, context=96, horizon=24, covariates=["nope"])
 
 
+def test_covariate_inputs_read_the_run_of_the_daily_issue_cycle(monkeypatch):
+    from src import tuning_data
+    from src.dataset import Dataset
+
+    monkeypatch.setitem(config.OPENMETEO_SOURCES["previous_runs"], "day1_max_lead_hours", 15)
+    index = pd.date_range("2024-03-01", "2024-03-04", freq="15min", tz="UTC")
+    weather = pd.DataFrame({"a": 0.0, "a_previous_day1": 1.0, "a_previous_day2": 2.0}, index=index)
+    dataset = Dataset(target=pd.Series(0.0, index=index, name="wind_MW"), weather=weather)
+    monkeypatch.setattr("src.dataset.load_dataset", lambda source: dataset)
+    monkeypatch.setattr(tuning_data, "check_covariates_complete", lambda *args: None)
+    seen = {}
+    monkeypatch.setattr(tuning_data, "build_covariate_inputs",
+                        lambda target, frame, *args: seen.update(weather=frame) or ([], [], []))
+
+    tuning_data.load_covariate_inputs(96, 156, ["a"])
+
+    assert list(seen["weather"].columns) == ["a"]
+    assert seen["weather"]["a"].loc["2024-03-02T08:45:00Z"] == 2.0
+    assert seen["weather"]["a"].loc["2024-03-02T09:00:00Z"] == 1.0
+    assert seen["weather"]["a"].loc["2024-03-03T00:15:00Z"] == 2.0
+
+
 def test_timestral_training_sampler_keeps_covariates_aligned_and_skips_empty_windows():
     from tuning.train_timestral import covariate_windows
 
