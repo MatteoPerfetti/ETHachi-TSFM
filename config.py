@@ -69,13 +69,34 @@ COVARIATES = True
 TSFM_USE_COVARIATES = True
 TSFM_COVARIATES = {
     "wind": [
-        "wind_speed_10m_mean",
-        "wind_speed_80m_mean",
-        "wind_speed_120m_mean",
-        "wind_speed_180m_mean",
-        "wind_gusts_10m_mean",
-        "wind_sin_120m_mean",
-        "wind_cos_120m_mean",
+        "weather_wind_speed_10m_mean",
+        "weather_wind_speed_80m_mean",
+        "weather_wind_speed_120m_mean",
+        "weather_wind_speed_180m_mean",
+        "weather_wind_gusts_10m_mean",
+        "weather_wind_sin_120m_mean",
+        "weather_wind_cos_120m_mean",
+        "weather_wind_speed_10m_std",
+        "weather_wind_speed_80m_std",
+        "weather_wind_speed_120m_std",
+        "weather_wind_speed_180m_std",
+        "weather_wind_gusts_10m_std",
+        "weather_wind_sin_120m_std",
+        "weather_wind_cos_120m_std",
+        "weather_wind_speed_10m_min",
+        "weather_wind_speed_80m_min",
+        "weather_wind_speed_120m_min",
+        "weather_wind_speed_180m_min",
+        "weather_wind_gusts_10m_min",
+        "weather_wind_sin_120m_min",
+        "weather_wind_cos_120m_min",
+        "weather_wind_speed_10m_max",
+        "weather_wind_speed_80m_max",
+        "weather_wind_speed_120m_max",
+        "weather_wind_speed_180m_max",
+        "weather_wind_gusts_10m_max",
+        "weather_wind_sin_120m_max",
+        "weather_wind_cos_120m_max",
     ],
     "solar": [
         "weather_direct_radiation",
@@ -129,10 +150,10 @@ BACKTEST_PLOT_MODELS = None
 # ------------- Train/test & tuning -------
 # ==========================================
 USE_CROSS_VALIDATION = False
-TRAIN_START = "2024-01-01T00:00:00Z"
-TRAIN_END = "2024-12-31T23:45:00Z"
-TEST_START = "2025-01-01T00:00:00Z"
-TEST_END = "2025-12-31T23:45:00Z"
+TRAIN_START = "2024-03-01T00:00:00Z"
+TRAIN_END = "2025-02-28T23:45:00Z"
+TEST_START = "2025-03-01T00:00:00Z"
+TEST_END = "2026-03-01T00:00:00Z"
 
 CV_N_SPLITS = 5
 CV_TEST_SIZE = None
@@ -174,8 +195,8 @@ TREE_SELECTION_CALENDAR = False
 # ==========================================
 # ------------- Data sources --------------
 # ==========================================
-DATA_START = "2023-12-28T00:00:00Z"
-DATA_END = "2025-12-31T23:45:00Z"
+DATA_START = "2024-02-26T00:00:00Z"
+DATA_END = "2026-03-01T00:00:00Z"
 DATA_DIR = Path(__file__).resolve().parent / "data"
 INPUTS_DIR = DATA_DIR / "inputs"
 RESOLUTIONCODE = "PT15M"
@@ -251,7 +272,7 @@ OPENMETEO_SOURCES = {
         "day1_max_lead_hours": 15,
     },
     "dwd": {
-        "use": True,
+        "use": False,
         "path": DATA_DIR / "dwd" / "gen_weather_dwd.parquet",
     },
     # Sample points and spatial weather aggregation, per Elia source (regions: see ELIA_SOURCES).
