@@ -2,7 +2,7 @@
 # Submit from the repository root after creating results/euler_logs.
 # sbatch --time=03:00:00 euler/train_timestral_cov.sbatch tm-smoke 3 3 1e-4
 # Covariates and PCA: COVARIATES=all PCA=0.95 sbatch ... (see src/tuning_data.py for the covariate sets).
-# EVAL=0 skips the evaluation at the end (euler/queue_covariate_experiments.sh evaluates in separate jobs).
+# EVAL=0 skips the evaluation at the end (evaluate the adapter in a separate job with euler/evaluate_adapter.sbatch).
 #SBATCH --job-name=timestral-cov
 #SBATCH --cpus-per-task=8
 #SBATCH --mem-per-cpu=4G

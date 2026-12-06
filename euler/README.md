@@ -131,25 +131,25 @@ scp "<username>@euler.ethz.ch:~/ETHachi-TSFM/results/wind_ctx2880_*" results\
 
 ## Covariate and PCA experiments (Chronos-2, Timestral and TimesFM-3 LoRA)
 
-Four trainings with the best settings so far (`ch-w-c30` and `tm-w-c30`: 30-day context, lr 1e-4 linear, `weeks` validation every
-50 steps, patience 5, 0.4% minimum improvement, 500 steps, rank 8, batch 8), each followed by 2025 evaluations at
-2880 and 5760 steps that start only if the training job passed `euler/check_run.py` (completed, learning rate 1e-4,
-the requested covariates and PCA). The runs and their walltimes are listed in the script.
+Each training job (`train_chronos2_cov.sbatch`, `train_timestral_cov.sbatch`, `train_timesfm_cov.sbatch`) takes
+`COVARIATES` and `PCA` as environment variables and ends with `euler/check_run.py`, which fails the job unless the run
+completed with the requested settings (learning rate, covariates, PCA, context, steps). With `EVAL=0` the job only
+trains; evaluate the adapter in a separate job that starts only if the training passed:
 
 ```bash
 cd ~/ETHachi-TSFM
-git fetch && git checkout Chronos-finetuning && git pull
-uv sync                                                   # if uv.lock changed
-DRY_RUN=1 bash euler/queue_covariate_experiments.sh      # prints the sbatch commands, submits nothing
-bash euler/queue_covariate_experiments.sh                # checks code, data and weights, then queues 12 jobs
+mkdir -p results/euler_logs
+train=$(COVARIATES=config PCA=none EVAL=0 sbatch --parsable euler/train_timestral_cov.sbatch <run-id> 500 30 1e-4)
+sbatch --dependency=afterok:$train euler/evaluate_adapter.sbatch timestral_209m <run-id> config 2880
 squeue -u $USER
 ```
 
-The script stops before queueing anything if the working tree has local changes, a run directory already exists,
-the TimesFM-3 checkpoint revision cannot be downloaded, or a covariate has gaps in 2024-2025. If the share refuses a
-walltime, lower it in the `RUNS` table: `TIME_LIMIT_HOURS` (walltime minus 3 h) ends training early and keeps the best
-adapter. Copy the results back as above (`results/finetuning/{timestral_209m,timesfm3}/<run-id>` and the
-`results/wind_ctx*` backtests), then compare them with `compare_backtests.py`.
+`TIME_LIMIT_HOURS` (walltime minus 3 h) ends training early and keeps the best adapter. Copy the results back as above
+(`results/finetuning/<model>/<run-id>` and the `results/wind_ctx*` backtests), then compare them with
+`compare_backtests.py`.
+
+The scripts that queued the DWD-covariate experiments and the baseline grid of December 2026, and the online
+calibration experiment, are on the `Chronos-finetuning` branch (commit `960201b`).
 
 ## Troubleshooting
 

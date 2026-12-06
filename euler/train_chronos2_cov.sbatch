@@ -37,7 +37,7 @@ VALIDATION=${VALIDATION:-december}
 # Open-Meteo run); PCA=0.95 (or a number of components) trains on their principal components, fitted on 2024.
 COVARIATES=${COVARIATES:-config}
 PCA=${PCA:-none}
-# EVAL=0 skips the evaluation at the end (euler/queue_covariate_experiments.sh evaluates in separate jobs).
+# EVAL=0 skips the evaluation at the end (evaluate the adapter in a separate job with euler/evaluate_adapter.sbatch).
 EVAL=${EVAL:-1}
 # Early stopping (weeks validation only): validate every VALIDATION_INTERVAL steps and stop after PATIENCE
 # validations in a row without a relative D+1 RMSE improvement of MIN_IMPROVEMENT (default: 250 steps without a
