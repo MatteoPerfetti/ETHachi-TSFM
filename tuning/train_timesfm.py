@@ -15,6 +15,7 @@ import pandas as pd
 import torch
 from peft import LoraConfig, PeftModel, get_peft_model
 from timesfm3 import TimesFM3Forecaster, TimesFM3Torch
+from timesfm3.torch import util as _timesfm_util
 from timesfm3.torch.timesfm3_forecaster import _Query, linear_interpolation
 
 import config
@@ -39,6 +40,39 @@ LORA_TARGETS = {
 HEAD_MODULE = "output_head"
 # decode() is wrapped in @torch.no_grad(); its undecorated body is the same input preparation with gradients.
 _decode = TimesFM3Torch.decode.__wrapped__
+
+
+def _sqrt_with_finite_gradient(value: torch.Tensor) -> torch.Tensor:
+    """torch.sqrt with the same values, but a zero gradient where value == 0 instead of inf (inf * 0 = NaN)."""
+    positive = value > 0
+    return torch.where(positive, torch.sqrt(torch.where(positive, value, torch.ones_like(value))), torch.zeros_like(value))
+
+
+def _update_running_stats(n, mu, sigma, x, mask):
+    """timesfm3.torch.util.update_running_stats with _sqrt_with_finite_gradient in place of torch.sqrt.
+
+    A patch that is all padding (a context whose leading gaps were trimmed, padded to the batch's longest context) has
+    zero variance; the library's sqrt then sends NaN gradients into every LoRA weight, although the forecast is fine.
+    Same forward values, so validation and backtests are unchanged.
+    """
+    is_legit = ~mask
+    inc_n = is_legit.float().sum(dim=-1)
+    inc_sum = torch.where(is_legit, x, torch.zeros_like(x)).sum(dim=-1)
+    inc_mu = torch.where(inc_n == 0, torch.zeros_like(inc_sum), inc_sum / inc_n)
+    x_diff_sq = torch.where(is_legit, (x - inc_mu.unsqueeze(-1)) ** 2, torch.zeros_like(x))
+    inc_var = torch.where(inc_n == 0, torch.zeros_like(inc_sum), x_diff_sq.sum(dim=-1) / inc_n)
+    inc_sigma = _sqrt_with_finite_gradient(inc_var)
+    new_n = n + inc_n
+    new_mu = torch.where(new_n == 0, torch.zeros_like(mu), (n * mu + inc_mu * inc_n) / new_n)
+    new_sigma = _sqrt_with_finite_gradient(torch.where(
+        new_n == 0, torch.zeros_like(sigma),
+        (n * sigma * sigma + inc_n * inc_sigma * inc_sigma + n * (mu - new_mu) * (mu - new_mu)
+         + inc_n * (inc_mu - new_mu) * (inc_mu - new_mu)) / new_n,
+    ))
+    return new_n, new_mu, new_sigma
+
+
+_timesfm_util.update_running_stats = _update_running_stats
 
 
 def load_lora_run(run_dir: Path, device: str = "cpu") -> TimesFM3Forecaster:
