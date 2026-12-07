@@ -21,6 +21,7 @@ from src.dataset import load_dataset
 from src.feature_selection import load_selection, run_tree_selection, save_selection, tsfm_covariates
 from src.metrics import EVAL_WINDOWS, daily_scores, summary
 from src.plotter import plot_tree_importance, plotly_backtest_period, plotly_daily_scores, plotly_single_forecast
+from src.raft import RaftSettings
 from src.validate_config import validate_config
 from src.tsfm_runs import available_adapters, training_records
 
@@ -121,6 +122,12 @@ def new_backtest_form(expanded: bool) -> None:
             return (f"{family} LoRA — {run_id} (context {record.get('context_steps', '?')}, "
                     f"steps {record.get('steps', '?')}, rank {record.get('rank', '?')}, "
                     f"{f'{covariates} covariates' if covariates else 'wind-only'})")
+        use_raft = st.checkbox("Use probabilistic RAFT", value=False)
+        archive = calibration = None
+        if use_raft:
+            archive = st.text_input("RAFT weather archive (Parquet path)", value=str(config.RAFT_WEATHER_ARCHIVE))
+            calibration = st.text_input("RAFT calibration forecasts (optional Parquet path)")
+            st.caption("Requires a 39 h horizon and zero latency. The TSFM context can be set independently.")
         with st.form("new_backtest"):
             models = st.multiselect("Models to compare", [*RUNNABLE_MODELS, *adapters],
                                     default=[m for m in config.BACKTEST_MODELS if m in RUNNABLE_MODELS],
@@ -165,14 +172,29 @@ def new_backtest_form(expanded: bool) -> None:
         if start_date > end_date:
             st.sidebar.error("The first issue date must not be after the last issue date.")
             return
-        settings = BacktestSettings(test_start=pd.Timestamp(start_date, tz="UTC").isoformat(),
+        raft = None
+        if use_raft:
+            if not archive.strip() or not Path(archive.strip()).is_file():
+                st.sidebar.error("Select an existing RAFT weather archive.")
+                return
+            if calibration.strip() and not Path(calibration.strip()).is_file():
+                st.sidebar.error("The RAFT calibration archive does not exist.")
+                return
+            raft = RaftSettings(archive.strip(), calibration_archive=calibration.strip() or None)
+        test_start = pd.Timestamp(start_date, tz="UTC")
+        train_end = min(test_start, pd.Timestamp(config.TRAIN_END)).isoformat() if raft else config.TRAIN_END
+        settings = BacktestSettings(test_start=test_start.isoformat(), train_end=train_end,
                                     test_end=(pd.Timestamp(end_date, tz="UTC") + pd.Timedelta(days=1)).isoformat(),
                                     context_steps=int(context), horizon_steps=int(horizon),
                                     latency_steps=int(latency), covariates=covariates,
                                     traditional_strategy=traditional_strategy, target_source=target,
-                                    pca_components=config.PCA_N_COMPONENTS if use_pca else None)
-        with st.spinner(f"Running backtest {settings.run_name} for {', '.join(models)}..."):
-            path = run_recorded_backtest(dataset, models, settings)
+                                    pca_components=config.PCA_N_COMPONENTS if use_pca else None, raft=raft)
+        try:
+            with st.spinner(f"Running backtest for {', '.join(models)}..."):
+                path = run_recorded_backtest(dataset, models, settings)
+        except (OSError, ValueError) as error:
+            st.sidebar.error(str(error))
+            return
         st.session_state["run"] = path.stem
         st.rerun()
 
@@ -199,6 +221,8 @@ def run_caption(meta: dict) -> str:
     ]
     if ensembles:
         caption += "  \nEnsembles: " + ", ".join(ensembles)
+    if s.get("raft"):
+        caption += f"  \nProbabilistic RAFT · TSFM weight {s['raft']['gamma']:.0%} · fixed q50 calibration"
     return caption
 
 

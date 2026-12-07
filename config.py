@@ -198,6 +198,7 @@ TREE_SELECTION_CALENDAR = False
 DATA_START = "2024-02-26T00:00:00Z"
 DATA_END = "2026-03-01T00:00:00Z"
 DATA_DIR = Path(__file__).resolve().parent / "data"
+RAFT_WEATHER_ARCHIVE = DATA_DIR / "cache" / "raft_weather.parquet"
 INPUTS_DIR = DATA_DIR / "inputs"
 RESOLUTIONCODE = "PT15M"
 STATISTICAL_PROPERTIES = ["mean", "std", "min", "max"]

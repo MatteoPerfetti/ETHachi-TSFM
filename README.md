@@ -101,6 +101,32 @@ python main.py --reuse    # reuse the saved results of the same settings: only m
 Output: the metrics table in the terminal, the forecasts in `results/<run>.parquet` (+ `.json` with settings,
 skipped days and timings) and a forecast plot in `plots/`.
 
+### Optional probabilistic RAFT
+
+Build or provide an hourly, issue-indexed weather Parquet with coverage for both the training and test periods.
+The archive builder downloads Belgian wind forecasts from ECMWF historical model runs via Open-Meteo. Use
+the `03/09/15/21` UTC grid to cover the default 09:00 issue time and the historical analogs.
+
+```bash
+python scripts/build_raft_weather.py 2024-03-01T03:00Z 2026-02-28T21:00Z data/cache/raft_weather.parquet
+python main.py --raft
+python main.py --streamlit
+```
+
+In Streamlit, select **Use probabilistic RAFT** under **Run a new backtest**. For a custom archive, enter its
+path in Streamlit or pass `--raft-archive PATH` alongside `--raft` on the CLI. An optional
+`--raft-calibration-archive PATH` (or the corresponding Streamlit field) accepts historical RAFT point forecasts
+with `issue_time`, `timestamp` and `q50` or `raft_q50`. Otherwise, the benchmark seeds calibration with
+retrospective forecasts generated using the training-period distance scales.
+
+RAFT needs a full 39-hour horizon, zero latency, and a whole-hour issue time represented in the archive. Its
+72-hour retrieval context is independent of the TSFM context. The default retrieval uses 20 analogs,
+temperature 0.05 and a 75/25 mix of weather MAE and Pearson distances. The most recent 30 completed RAFT
+forecasts, or all available when fewer exist, calibrate `q10` and `q90` by lead-time band while keeping `q50`
+fixed. Issues with missing archive coverage or no completed calibration forecast are skipped for the paired
+comparison. The results include standalone RAFT and a 75% TSFM / 25% RAFT blend of corresponding quantiles
+for each selected TSFM. Ordinary runs start with `python main.py` or with the Streamlit checkbox cleared.
+
 ### Context-length sweep
 ```bash
 python context_sweep.py                            # CONTEXT_SWEEP_DAYS x CONTEXT_SWEEP_MODELS from config.py

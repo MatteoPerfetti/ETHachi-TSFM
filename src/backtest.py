@@ -11,6 +11,7 @@ import time
 from datetime import datetime, timezone
 from dataclasses import asdict, dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 from uuid import uuid4
 
 import pandas as pd
@@ -22,6 +23,9 @@ from src.dataset import Dataset, RollingHorizon, training_covariates
 from src.ensembles import DEFAULT_PARAMETERS as ENSEMBLE_PARAMETERS
 from src.ensembles import build_ensemble
 from src.forecast import STEP, Forecaster, ForecastRequest
+
+if TYPE_CHECKING:
+    from src.raft import RaftSettings
 
 
 @dataclass
@@ -41,6 +45,7 @@ class BacktestSettings:
     target_source: str = config.TARGET_SOURCE
     device: str | None = None
     pca_components: int | float | None = config.PCA_N_COMPONENTS
+    raft: "RaftSettings | None" = None
 
     @property
     def run_name(self) -> str:
@@ -55,8 +60,14 @@ class BacktestSettings:
         else:
             covariates = "nocov"
         every = f"_every{self.issue_every_days}d" if self.issue_every_days != 1 else ""
-        return (f"{self.target_source}_ctx{self.context_steps}_h{self.horizon_steps}"
+        name = (f"{self.target_source}_ctx{self.context_steps}_h{self.horizon_steps}"
                 f"_lat{self.latency_steps}_{covariates}{every}")
+        if self.raft is not None:
+            identity = {"settings": asdict(self), "weather": self.raft.archive_digest,
+                        "calibration": self.raft.calibration_digest}
+            digest = hashlib.sha256(json.dumps(identity, sort_keys=True).encode()).hexdigest()[:12]
+            name += f"_raft-{digest}"
+        return name
 
 
 @dataclass
@@ -193,6 +204,13 @@ def run_backtest(dataset: Dataset, model_keys: list[str], settings: BacktestSett
     dependency_keys = config.ENSEMBLE_BASE_MODELS if ensemble_keys else []
     run_keys = list(dict.fromkeys([*requested_base_keys, *dependency_keys]))
 
+    raft = None
+    raft_seconds = 0.0
+    if settings.raft is not None:
+        from src.raft_backtest import RaftBacktest
+
+        raft = RaftBacktest(dataset.target, settings)
+
     from src.tsfm_runs import available_adapters
     adapter_records = available_adapters() if any(k.startswith("lora:") for k in run_keys) else {}
     base_revisions = {}
@@ -213,16 +231,26 @@ def run_backtest(dataset: Dataset, model_keys: list[str], settings: BacktestSett
 
     # Same issue times for every model: skip a day if any model would get incomplete data
     valid, skipped = [], []
+    raft_results = []
     for horizon in RollingHorizon.daily(settings.test_start, settings.test_end, settings.issue_time,
                                         settings.horizon_steps, settings.latency_steps, settings.issue_every_days):
         ok = _complete(dataset.target, horizon.context_start(max(context_steps.values())), horizon.last_valid_time)
         if ok and covariate_contexts:
             ok = _complete(dataset.weather[settings.covariates],
                            horizon.context_start(max(covariate_contexts)), horizon.last_valid_time)
+        if raft is not None:
+            start = time.perf_counter()
+            retrieval = raft.predict(horizon.issue_time)
+            raft_seconds += time.perf_counter() - start
+            ok = ok and retrieval is not None
+            if ok:
+                raft_results.append(retrieval)
         (valid if ok else skipped).append(horizon)
     if skipped:
         logger.warning("Skipped %d issue times with incomplete data: %s",
                        len(skipped), [h.issue_time.strftime("%Y-%m-%d") for h in skipped])
+    if not valid and raft is not None:
+        raise ValueError("No paired RAFT forecast has complete inputs and completed calibration residuals")
     if not valid:
         raise ValueError("no issue time with complete data in the test period")
     logger.info("Backtest %s: %d issue times %s..%s, models %s", settings.run_name, len(valid),
@@ -265,6 +293,28 @@ def run_backtest(dataset: Dataset, model_keys: list[str], settings: BacktestSett
         name: getattr(forecaster_by_key[key], "configuration", {})
         for key, name in zip(requested_base_keys, requested_names)
     }
+
+    if raft is not None:
+        from src.raft_backtest import blend_quantiles
+
+        retrieval = pd.concat([result.to_long() for result in raft_results], ignore_index=True)
+        retrieval.insert(2, "lead_step", ((retrieval["timestamp"] - retrieval["issue_time"]) / STEP).astype(int))
+        retrieval["actual"] = dataset.target.reindex(retrieval["timestamp"]).to_numpy()
+        retrieval_name = raft_results[0].model
+        output_tables.append(retrieval)
+        timings[retrieval_name] = {"load_s": 0.0, "fit_s": raft.fit_seconds, "predict_s": raft_seconds}
+        model_configs[retrieval_name] = raft.configuration
+        for key, name in zip(requested_base_keys, requested_names):
+            if key not in config.TSFM_MODELS and not key.startswith("lora:"):
+                continue
+            start = time.perf_counter()
+            blended = blend_quantiles(base_predictions[base_predictions["model"].eq(name)], retrieval,
+                                      raft.settings.gamma)
+            output_tables.append(blended)
+            blend_name = f"{name} + {retrieval_name}"
+            timings[blend_name] = {"load_s": 0.0, "fit_s": 0.0, "predict_s": time.perf_counter() - start}
+            model_configs[blend_name] = {"base_model": name, "gamma": raft.settings.gamma,
+                                         "method": "quantile_average"}
 
     ensemble_base_names = (
         [forecaster_by_key[key].name for key in config.ENSEMBLE_BASE_MODELS]
@@ -322,7 +372,7 @@ def save_backtest(result: BacktestResult, directory: Path = config.BACKTEST_RESU
     predictions = result.predictions
     timings = dict(result.timings)
     model_configs = dict(result.model_configs)
-    if path.exists():
+    if path.exists() and result.settings.raft is None:
         old, old_meta = load_backtest(result.settings.run_name, directory)
         kept = old[~old["model"].isin(predictions["model"].unique())]
         if len(kept):
