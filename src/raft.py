@@ -9,10 +9,20 @@ import pandas as pd
 from numpy.lib.stride_tricks import sliding_window_view
 
 from src.datasource import load_raft_weather_archive
+from src.features import encode_directions
+from src.pca import fit_covariate_pca
 from src.forecast import QUANTILE_COLUMNS, STEP, ForecastResult
 
 CONTEXT_HOURS = 72
 HORIZON_HOURS = 39
+PREVIOUS_DAY1_MAX_LEAD_HOURS = 15
+WIND_PREVIOUS_RUN_COLUMNS = (
+    "temperature_2m_mean", "relative_humidity_2m_mean", "pressure_msl_mean", "surface_pressure_mean",
+    "wind_speed_10m_mean", "wind_speed_80m_mean", "wind_speed_120m_mean", "wind_speed_180m_mean",
+    "wind_sin_10m_mean", "wind_cos_10m_mean", "wind_sin_80m_mean", "wind_cos_80m_mean",
+    "wind_sin_120m_mean", "wind_cos_120m_mean", "wind_sin_180m_mean", "wind_cos_180m_mean",
+    "wind_gusts_10m_mean",
+)
 STRIDE_HOURS = 6
 STEPS_PER_HOUR = int(pd.Timedelta(hours=1) / STEP)
 RAFT_NAME = "RAFT"
@@ -42,8 +52,13 @@ class RaftSettings:
     neighbors: int = 15
     temperature: float = 0.1
     uniform_weather_weights: bool = False
+    weather_columns: tuple[str, ...] | None = None
+    pca_components: int | float | None = None
+    previous_runs: bool = False
 
     def __post_init__(self) -> None:
+        if self.pca_components is None and self.weather_columns is not None:
+            raise ValueError("Custom weather columns require PCA")
         for value, name in ((self.alpha, "alpha"), (self.lambda_, "lambda"), (self.gamma, "gamma")):
             if not 0 <= value <= 1:
                 raise ValueError(f"RAFT {name} must be in [0, 1]")
@@ -97,12 +112,28 @@ class RaftRetriever:
                  train_start: pd.Timestamp, train_end: pd.Timestamp):
         self.settings = settings
         weights = WEATHER_WEIGHTS[target_source]
-        self.weather_columns = list(weights)
+        self.weather_columns = list(settings.weather_columns or weights)
         self.beta = np.array(list(weights.values()))
         if settings.uniform_weather_weights:
             self.beta = np.full(len(self.beta), 1 / len(self.beta))
 
-        self.archive = load_raft_weather_archive(settings.weather_archive, self.weather_columns)
+        if settings.previous_runs:
+            raw = pd.read_parquet(settings.weather_archive)
+            if not isinstance(raw.index, pd.DatetimeIndex):
+                raise ValueError("Previous Runs must be indexed by timestamp")
+            raw.index = pd.to_datetime(raw.index, utc=True)
+            if raw.index.has_duplicates or raw.index.hasnans:
+                raise ValueError("Previous Runs requires unique valid timestamps")
+            raw = encode_directions(raw).sort_index()
+            self.previous_weather = {}
+            for day in (1, 2):
+                columns = [f"{name}_previous_day{day}" for name in self.weather_columns]
+                missing = set(columns) - set(raw)
+                if missing:
+                    raise ValueError(f"Previous Runs weather is missing columns: {sorted(missing)}")
+                self.previous_weather[day] = raw[columns].set_axis(self.weather_columns, axis=1)
+        else:
+            self.archive = load_raft_weather_archive(settings.weather_archive, self.weather_columns)
 
         self.target = target.to_numpy(dtype=float, na_value=np.nan)
         self.grid = target.index
@@ -128,20 +159,50 @@ class RaftRetriever:
         self.values = episodes[complete, self.context_steps:]
         self.weather = weather[complete]
         self.available = self.origins + HORIZON_HOURS * pd.Timedelta(hours=1)
+        self.weather_pca = None
+        if settings.pca_components is not None:
+            train = self._training_episodes(train_start, train_end)
+            if len(train) == 0:
+                raise ValueError("RAFT PCA needs complete training episodes")
+            training_weather = pd.DataFrame(
+                self.weather[train].reshape(-1, len(self.weather_columns)), columns=self.weather_columns
+            )
+            self.weather_pca = fit_covariate_pca(settings.pca_components, training_weather)
+            eigenvalues = self.weather_pca.pca.explained_variance_
+            if not np.isfinite(eigenvalues).all() or eigenvalues.sum() <= 0:
+                raise ValueError("RAFT PCA requires nonzero training weather variance")
+            # Component errors are normalized in _fit_scales before these weights are applied.
+            self.beta = eigenvalues / eigenvalues.sum()
+            self.weather = self._project_weather(self.weather)
         self.variable_scales, self.production_scale, self.weather_scale = self._fit_scales(train_start, train_end)
 
     def hourly_weather(self, issue: pd.Timestamp, columns: list[str]) -> pd.DataFrame:
         horizon = pd.date_range(issue, periods=HORIZON_HOURS, freq="h", name="timestamp")
+        if self.settings.previous_runs:
+            cutoff = issue + pd.Timedelta(hours=PREVIOUS_DAY1_MAX_LEAD_HOURS)
+            return pd.concat([
+                self.previous_weather[1].reindex(horizon[horizon <= cutoff], columns=columns),
+                self.previous_weather[2].reindex(horizon[horizon > cutoff], columns=columns),
+            ])
         try:
             rows = self.archive.xs(issue, level="issue_time")
         except KeyError:
             return pd.DataFrame(np.nan, index=horizon, columns=columns)
         return rows.reindex(index=horizon, columns=columns)
 
-    def _fit_scales(self, start: pd.Timestamp, end: pd.Timestamp) -> tuple[np.ndarray, float, float]:
-        train = np.flatnonzero(
+    def _project_weather(self, values: np.ndarray) -> np.ndarray:
+        shape = values.shape
+        frame = pd.DataFrame(values.reshape(-1, shape[-1]), columns=self.weather_columns)
+        projected = self.weather_pca.transform(frame).to_numpy()
+        return projected.reshape(*shape[:-1], projected.shape[-1])
+
+    def _training_episodes(self, start: pd.Timestamp, end: pd.Timestamp) -> np.ndarray:
+        return np.flatnonzero(
             (self.origins - pd.Timedelta(hours=CONTEXT_HOURS) >= start) & (self.available <= end)
         )
+
+    def _fit_scales(self, start: pd.Timestamp, end: pd.Timestamp) -> tuple[np.ndarray, float, float]:
+        train = self._training_episodes(start, end)
         rng = np.random.default_rng(0)
         shapes, levels, weather = [], [], []
         for query in rng.choice(train, size=min(len(train), 128), replace=False):
@@ -183,6 +244,8 @@ class RaftRetriever:
                 or not np.isfinite(context).all() or not np.isfinite(weather).all()):
             return None
 
+        if self.weather_pca is not None:
+            weather = self._project_weather(weather)
         return context, weather, np.arange(count)
 
     def tuning_inputs(self, issue: pd.Timestamp) -> tuple[np.ndarray, np.ndarray, np.ndarray, np.ndarray]:
