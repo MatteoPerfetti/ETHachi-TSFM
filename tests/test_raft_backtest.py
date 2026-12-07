@@ -2,14 +2,19 @@ import sys
 
 import numpy as np
 import pandas as pd
+import pytest
+import requests
 
+import config
 import main
+from scripts import build_raft_weather
 from src import backtest
 from src.backtest import BacktestSettings, run_backtest, save_backtest, load_backtest
 from src.dataset import Dataset
 from src.forecast import ForecastResult, STEP
 from src.metrics import summary
 from src.raft import RaftSettings, WEATHER_WEIGHTS
+from src.raft_archive import prepare_raft_archive
 from src.raft_calibration import HORIZON, RollingRaftCalibration
 
 
@@ -24,11 +29,51 @@ def test_main_selects_cli_raft_or_streamlit(tmp_path, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["main.py", "--raft", "--raft-archive", str(archive), "--reuse"])
     assert main.main() == 0
     assert calls[-1]["reuse"] and calls[-1]["raft"].weather_archive == str(archive)
+    monkeypatch.setattr(main, "prepare_raft_archive", lambda path, **kwargs: archive if path is None else path)
+    monkeypatch.setattr(sys, "argv", ["main.py", "--raft"])
+    assert main.main() == 0
+    assert calls[-1]["raft"].weather_archive == str(archive)
     monkeypatch.setattr(main.subprocess, "call", lambda command: calls.append(command) or 0)
     monkeypatch.setattr(sys, "argv", ["main.py", "--streamlit"])
     assert main.main() == 0
     assert calls[-1][:4] == [sys.executable, "-m", "streamlit", "run"]
     assert calls[-1][4].endswith("app.py")
+
+
+def test_raft_automatic_archive_uses_provider_bounds_and_local_cache(tmp_path, monkeypatch):
+    default = tmp_path / "weather.parquet"
+    monkeypatch.setattr(config, "RAFT_WEATHER_ARCHIVE", default)
+    downloads = []
+
+    def build(start, end, path):
+        downloads.append((start, end, path))
+        path.touch()
+
+    monkeypatch.setattr(build_raft_weather, "build_raft_weather_archive", build)
+    options = dict(target="wind", train_start="2024-03-01T00:00Z", test_end="2025-01-03T21:00Z", issue_time="09:00")
+    first = prepare_raft_archive(None, **options)
+    assert prepare_raft_archive(None, **options) == first
+    assert downloads == [("2024-03-14T09:00:00+00:00", "2025-01-03T15:00:00+00:00", first)]
+    assert prepare_raft_archive(None, **(options | {"test_end": "2025-01-04T00:00Z"})) != first
+    with pytest.raises(ValueError, match="does not exist"):
+        prepare_raft_archive(default, **options)
+    default.touch()
+    assert prepare_raft_archive(default, **options) == default
+    assert prepare_raft_archive(None, **options) == default
+    assert len(downloads) == 2
+
+
+def test_failed_raft_download_does_not_publish_partial_parquet(tmp_path, monkeypatch):
+    def build_run(self, run, issues):
+        if run.hour == 12:
+            raise requests.Timeout("network error")
+        return [pd.DataFrame({"issue_time": issues})]
+
+    monkeypatch.setattr(build_raft_weather._RaftWeatherDownloader, "build", build_run)
+    output = tmp_path / "weather.parquet"
+    with pytest.raises(ValueError, match="Retry to resume"):
+        build_raft_weather.build_raft_weather_archive("2025-01-01T09:00Z", "2025-01-01T21:00Z", output)
+    assert not output.exists()
 
 
 def test_calibration_waits_until_the_full_horizon_has_completed():

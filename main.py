@@ -4,7 +4,7 @@ Backtest defaults are configured in config.py.
 
     python main.py
     python main.py --reuse
-    python main.py --raft --raft-archive data/cache/raft_weather.parquet
+    python main.py --raft
     python main.py --streamlit
 """
 import argparse
@@ -13,7 +13,8 @@ import subprocess
 import sys
 
 import config
-from src.raft import RaftSettings
+from src.raft import HORIZON_HOURS, STEPS_PER_HOUR, RaftSettings
+from src.raft_archive import prepare_raft_archive
 
 
 def run(reuse: bool = False, raft: RaftSettings | None = None) -> None:
@@ -53,7 +54,7 @@ def main() -> int:
     )
     parser.add_argument("--streamlit", action="store_true", help="open the dashboard to configure and run forecasts")
     parser.add_argument("--raft", action="store_true", help="add probabilistic RAFT and TSFM + RAFT forecasts")
-    parser.add_argument("--raft-archive", type=Path, help="archived hourly RAFT weather Parquet")
+    parser.add_argument("--raft-archive", type=Path, help="use an existing RAFT weather Parquet instead of downloading")
     parser.add_argument("--raft-calibration-archive", type=Path, help="optional historical RAFT point forecasts")
     args = parser.parse_args()
     if args.streamlit:
@@ -65,11 +66,17 @@ def main() -> int:
         parser.error("--raft-archive and --raft-calibration-archive require --raft")
     raft = None
     if args.raft:
-        weather = args.raft_archive or config.RAFT_WEATHER_ARCHIVE
+        if config.BACKTEST_HORIZON_STEPS != HORIZON_HOURS * STEPS_PER_HOUR or config.BACKTEST_LATENCY_STEPS != 0:
+            parser.error("RAFT requires a 156-step horizon (39 h) and zero latency")
         calibration = args.raft_calibration_archive
-        for path in (weather, calibration):
-            if path is not None and not path.is_file():
-                parser.error(f"RAFT archive does not exist: {path}")
+        if calibration is not None and not calibration.is_file():
+            parser.error(f"RAFT calibration archive does not exist: {calibration}")
+        try:
+            weather = prepare_raft_archive(args.raft_archive, target=config.TARGET_SOURCE,
+                                           train_start=config.TRAIN_START, test_end=config.TEST_END,
+                                           issue_time=config.BACKTEST_ISSUE_TIME)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
         raft = RaftSettings(str(weather), calibration_archive=str(calibration) if calibration else None)
     run(reuse=args.reuse, raft=raft)
     return 0

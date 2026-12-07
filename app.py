@@ -21,7 +21,8 @@ from src.dataset import load_dataset
 from src.feature_selection import load_selection, run_tree_selection, save_selection, tsfm_covariates
 from src.metrics import EVAL_WINDOWS, daily_scores, summary
 from src.plotter import plot_tree_importance, plotly_backtest_period, plotly_daily_scores, plotly_single_forecast
-from src.raft import RaftSettings
+from src.raft import HORIZON_HOURS, STEPS_PER_HOUR, RaftSettings
+from src.raft_archive import prepare_raft_archive
 from src.validate_config import validate_config
 from src.tsfm_runs import available_adapters, training_records
 
@@ -125,7 +126,8 @@ def new_backtest_form(expanded: bool) -> None:
         use_raft = st.checkbox("Use probabilistic RAFT", value=False)
         archive = calibration = None
         if use_raft:
-            archive = st.text_input("RAFT weather archive (Parquet path)", value=str(config.RAFT_WEATHER_ARCHIVE))
+            archive = st.text_input("RAFT weather archive (Parquet path)",
+                                    help="Leave blank to download and cache the ECMWF archive automatically.")
             calibration = st.text_input("RAFT calibration forecasts (optional Parquet path)")
             st.caption("Requires a 39 h horizon and zero latency. The TSFM context can be set independently.")
         with st.form("new_backtest"):
@@ -172,19 +174,28 @@ def new_backtest_form(expanded: bool) -> None:
         if start_date > end_date:
             st.sidebar.error("The first issue date must not be after the last issue date.")
             return
+        test_start = pd.Timestamp(start_date, tz="UTC")
+        test_end = (pd.Timestamp(end_date, tz="UTC") + pd.Timedelta(days=1)).isoformat()
         raft = None
         if use_raft:
-            if not archive.strip() or not Path(archive.strip()).is_file():
-                st.sidebar.error("Select an existing RAFT weather archive.")
-                return
             if calibration.strip() and not Path(calibration.strip()).is_file():
                 st.sidebar.error("The RAFT calibration archive does not exist.")
                 return
-            raft = RaftSettings(archive.strip(), calibration_archive=calibration.strip() or None)
-        test_start = pd.Timestamp(start_date, tz="UTC")
+            if horizon != HORIZON_HOURS * STEPS_PER_HOUR or latency != 0:
+                st.sidebar.error("RAFT requires a 156-step horizon (39 h) and zero latency.")
+                return
+            try:
+                with st.spinner("Preparing the RAFT weather archive..."):
+                    weather = prepare_raft_archive(archive.strip() or None, target=target,
+                                                   train_start=config.TRAIN_START, test_end=test_end,
+                                                   issue_time=config.BACKTEST_ISSUE_TIME)
+            except (OSError, ValueError) as error:
+                st.sidebar.error(str(error))
+                return
+            raft = RaftSettings(str(weather), calibration_archive=calibration.strip() or None)
         train_end = min(test_start, pd.Timestamp(config.TRAIN_END)).isoformat() if raft else config.TRAIN_END
         settings = BacktestSettings(test_start=test_start.isoformat(), train_end=train_end,
-                                    test_end=(pd.Timestamp(end_date, tz="UTC") + pd.Timedelta(days=1)).isoformat(),
+                                    test_end=test_end,
                                     context_steps=int(context), horizon_steps=int(horizon),
                                     latency_steps=int(latency), covariates=covariates,
                                     traditional_strategy=traditional_strategy, target_source=target,

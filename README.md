@@ -103,18 +103,19 @@ skipped days and timings) and a forecast plot in `plots/`.
 
 ### Optional probabilistic RAFT
 
-Build or provide an hourly, issue-indexed weather Parquet with coverage for both the training and test periods.
-The archive builder downloads Belgian wind forecasts from ECMWF historical model runs via Open-Meteo. Use
-the `03/09/15/21` UTC grid to cover the default 09:00 issue time and the historical analogs.
+`--raft` downloads the Belgian wind ECMWF archive from Open-Meteo when needed. The first download can take
+several minutes for a long period. Individual model runs and the resulting Parquet are cached in `data/cache/`.
 
 ```bash
-python scripts/build_raft_weather.py 2024-03-01T03:00Z 2026-02-28T21:00Z data/cache/raft_weather.parquet
 python main.py --raft
 python main.py --streamlit
 ```
 
-In Streamlit, select **Use probabilistic RAFT** under **Run a new backtest**. For a custom archive, enter its
-path in Streamlit or pass `--raft-archive PATH` alongside `--raft` on the CLI. An optional
+In Streamlit, select **Use probabilistic RAFT** under **Run a new backtest**. Leave **RAFT weather archive**
+blank to use the cache and download missing data on the first run. For a custom archive, enter its path in
+Streamlit or pass `--raft-archive PATH` alongside `--raft` on the CLI. Automatic downloads cover training and
+test issues on the `03/09/15/21` UTC grid, starting at the ECMWF archive's first available run. The standalone
+builder remains available with `python scripts/build_raft_weather.py START END OUTPUT`. An optional
 `--raft-calibration-archive PATH` (or the corresponding Streamlit field) accepts historical RAFT point forecasts
 with `issue_time`, `timestamp` and `q50` or `raft_q50`. Otherwise, the benchmark seeds calibration with
 retrospective forecasts generated using the training-period distance scales.

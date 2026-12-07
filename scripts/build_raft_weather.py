@@ -5,6 +5,7 @@ import json
 from pathlib import Path
 from threading import Lock, local
 import time
+from uuid import uuid4
 
 import numpy as np
 import pandas as pd
@@ -56,13 +57,16 @@ class _RaftWeatherDownloader:
                         self.next_request = max(self.next_request, time.monotonic() + (
                             int(delay) if delay.isdigit() else 60
                         ))
-                if response.status_code >= 400 and response.status_code != 429 and response.status_code < 500:
+                if response.status_code in (400, 404):
                     raise ValueError(f"{run}: HTTP {response.status_code}: {response.text[:250]}")
                 response.raise_for_status()
                 payload = response.json()
-                temp = path.with_suffix(".tmp")
-                temp.write_text(json.dumps(payload), encoding="utf-8")
-                temp.replace(path)
+                temp = path.with_suffix(f".{uuid4().hex}.tmp")
+                try:
+                    temp.write_text(json.dumps(payload), encoding="utf-8")
+                    temp.replace(path)
+                finally:
+                    temp.unlink(missing_ok=True)
                 return payload
             except (requests.ConnectionError, requests.Timeout, requests.HTTPError):
                 if attempt == 3:
@@ -112,7 +116,11 @@ def build_raft_weather_archive(start: str, end: str, output: Path) -> None:
         for i, (run, job) in enumerate(jobs.items(), start=1):
             try:
                 frames.extend(job.result())
-            except (requests.RequestException, ValueError, KeyError) as error:
+            except requests.RequestException as error:
+                for pending in jobs.values():
+                    pending.cancel()
+                raise ValueError(f"Open-Meteo download failed for {run}. Retry to resume from the local cache.") from error
+            except (ValueError, KeyError) as error:
                 missing += len(by_run[run])
                 print(f"Skipped {run}: {error}", flush=True)
             if i % 30 == 0 or i == len(jobs):
@@ -120,9 +128,12 @@ def build_raft_weather_archive(start: str, end: str, output: Path) -> None:
     if not frames:
         raise ValueError("No complete forecasts to write")
     archive = pd.concat(frames, ignore_index=True)
-    temp = output.with_suffix(".tmp")
-    archive.to_parquet(temp, index=False)
-    temp.replace(output)
+    temp = output.with_suffix(f".{uuid4().hex}.tmp")
+    try:
+        archive.to_parquet(temp, index=False)
+        temp.replace(output)
+    finally:
+        temp.unlink(missing_ok=True)
     print(f"Saved {len(frames)} issues to {output}; {missing} unavailable", flush=True)
 
 
