@@ -61,7 +61,7 @@ def training_records(root: Path | None = None) -> dict[str, dict]:
     runs = {}
     for path in sorted(root.glob("*/*/run.json")):
         model, run_id = path.parent.parent.name, path.parent.name
-        if model not in ("chronos2", "timestral_209m", "timesfm3"):
+        if model not in config.TSFM_MODELS:
             continue
         key = f"lora:{model}:{run_id}"
         try:
@@ -83,6 +83,11 @@ def available_adapters(root: Path | None = None) -> dict[str, dict]:
         try:
             record = read_record(run_dir)
             if record.get("base_checkpoint") != config.MODELS_REGISTRY[model]["checkpoint"]:
+                continue
+            if model == "moirai" and (record.get("weather_source") != "previous_runs"
+                                      or record["base_revision"] != config.MODELS_REGISTRY[model]["revision"]
+                                      or record.get("adapter_path") != "adapter.safetensors"
+                                      or record.get("patch_size") not in (8, 16, 32, 64, 128)):
                 continue
             artifact = run_dir / record.get("adapter_path", "finetuned-ckpt" if record.get("backend") == "peft" else "adapter.safetensors")
             if not artifact.exists():

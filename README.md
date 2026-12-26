@@ -20,6 +20,7 @@ same days. The foundation models are used **zero-shot**: no training is needed t
 |---|---|---|---|
 | [Chronos-2](https://huggingface.co/amazon/chronos-2) (Amazon) | `chronos2` | foundation model | Apache 2.0 |
 | [Timestral-209M](https://huggingface.co/mistralai/Timestral-209M) (Mistral) | `timestral_209m` | foundation model | Modified MIT |
+| [Moirai 1.1-R-Large](https://huggingface.co/Salesforce/moirai-1.1-R-large) (Salesforce) | `moirai` | optional foundation model | **Non-commercial** |
 | [TimesFM-3](https://huggingface.co/google/timesfm-3.0-pytorch) (Google) | `timesfm3` | foundation model | **Non-commercial** |
 | XGBoost, LightGBM, CatBoost, NGBoost, TabNet | `xgboost`, `lightgbm`, ... | trained on past data | |
 | Persistence | `persistence` | baseline: repeats the last 39 hours | |
@@ -82,7 +83,7 @@ Three days is a short history for them: try a longer one with the [context sweep
 
 ## Use your own weather forecasts
 
-The three foundation models accept any weather variables, with any column names. No code change and no training are
+The foundation models accept any weather variables, with any column names. No code change and no training are
 needed. Your data must be:
 
 - a pandas table with **UTC timestamps every 15 minutes** (interpolate hourly forecasts first);
@@ -105,7 +106,7 @@ issue_time = pd.Timestamp("2025-06-05 09:00", tz="UTC")
 history = target.loc[:issue_time - STEP].iloc[-2880:]                # last 30 days
 future = pd.date_range(issue_time, periods=156, freq=STEP)           # next 39 hours
 
-model = load_tsfm("chronos2")                                        # or "timestral_209m", "timesfm3"
+model = load_tsfm("chronos2")                                        # or "timestral_209m", "timesfm3", "moirai"
 request = ForecastRequest(issue_time, future, history,
                           past_covariates=weather.loc[history.index],
                           future_covariates=weather.loc[future])
@@ -209,15 +210,14 @@ To add a model, implement the `Forecaster` interface in `src/forecast.py`, then 
   amounts of history. Add `--every 7` for a faster check.
 - **RAFT**: `uv run python main.py --raft` adds forecasts based on similar past weather situations, alone and blended
   with each foundation model. The first run downloads an ECMWF weather archive, which can take several minutes.
-- **Fine-tuning**: LoRA training of the three foundation models, see [docs/fine_tuning.md](docs/fine_tuning.md).
+- **Fine-tuning**: LoRA training of the foundation models, see [docs/fine_tuning.md](docs/fine_tuning.md).
 - **Cluster**: running on ETH Euler, see [euler/README.md](euler/README.md).
-- **Moirai 1.1-R-Large**: an earlier zero-shot version is on the branch `feature/moirai-1.1-r-large-zero-shot`. It is not
-  part of `main`.
+- **Moirai 1.1-R-Large**: optional in Streamlit and the backtest. Follow the [separate Uni2TS setup](docs/fine_tuning.md#moirai-11-r-large) before selecting it.
 
 ## Good to know
 
 - The target is all Belgian wind, onshore and offshore together.
-- **Forecasts are not clipped at 0 MW.** All three foundation models sometimes return negative values, and a few are far
+- **Forecasts are not clipped at 0 MW.** The default foundation models sometimes return negative values, and a few are far
   below zero (down to -2,300 MW for the TimesFM-3 median in the run above). Before using them, apply
   `forecast.clip(lower=0)`.
 - "Next day" scores (`BACKTEST_EVAL_WINDOW = "d+1"`) use UTC days, not Brussels local days.

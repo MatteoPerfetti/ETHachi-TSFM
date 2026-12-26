@@ -29,7 +29,7 @@ def evaluate(model_key: str, run_dir: Path | None, start: str, end: str,
         raise ValueError("Provide timezone-aware start and end, with start before end")
     if run_dir:
         record = read_record(run_dir)
-        if model_key not in ("chronos2", "timestral_209m", "timesfm3") or record["base_checkpoint"] != config.MODELS_REGISTRY[model_key]["checkpoint"]:
+        if record["base_checkpoint"] != config.MODELS_REGISTRY[model_key]["checkpoint"]:
             raise ValueError("Adapter does not match the requested model")
         expected = config.BACKTEST_RESULTS_DIR / "finetuning" / model_key / run_dir.name
         if run_dir.resolve() != expected.resolve():

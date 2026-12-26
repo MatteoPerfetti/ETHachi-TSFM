@@ -1,6 +1,11 @@
 from __future__ import annotations
 
+import json
+import os
+import subprocess
+import tempfile
 import time
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -230,11 +235,61 @@ class TimesFMAdapter(TSFMAdapter):
         return [{level: _to_numpy(output.quantiles[:, i]) for level, i in index.items()} for output in outputs]
 
 
+class MoiraiAdapter(TSFMAdapter):
+    """Use the shared PCA and request handling, with Uni2TS in a separate Python process."""
+
+    name = "Moirai 1.1-R-Large"
+    model_key = "moirai"
+
+    def __init__(self, device=None, pca_components=None, *, artifact=None, name=None, patch_size=None):
+        self.configuration = {}
+        self.artifact = artifact
+        self.patch_size = patch_size or config.MODELS_REGISTRY[self.model_key]["patch_size"]
+        super().__init__(device=device or "cpu", pca_components=pca_components, name=name)
+
+    def _load(self, checkpoint):
+        interpreter = os.environ.get("MOIRAI_PYTHON")
+        if not interpreter or not Path(interpreter).is_file():
+            raise ValueError("Set MOIRAI_PYTHON to the Python executable in the isolated Uni2TS environment.")
+        self.max_context = None
+        return str(Path(interpreter).resolve())
+
+    def _predict_batch(self, batch):
+        horizon = batch[0].model_horizon
+        inputs = {"contexts": np.stack([r.context.to_numpy(np.float32) for r in batch])}
+        if batch[0].past_covariates is not None:
+            if any(r.future_covariates is None for r in batch):
+                raise ValueError("Moirai needs weather for both the context and the forecast horizon.")
+            columns = self._input_columns(batch[0])
+            inputs["weather"] = np.stack([
+                pd.concat([r.past_covariates, r.future_covariates])[columns].to_numpy(np.float32)
+                for r in batch
+            ])
+        with tempfile.TemporaryDirectory(prefix="ethachi-moirai-") as directory:
+            source, output = Path(directory) / "inputs.npz", Path(directory) / "output.npz"
+            np.savez(source, **inputs)
+            command = [self.model, "-m", "src.moirai_worker", str(source), str(output),
+                       "--device", self.device, "--horizon", str(horizon), "--patch-size", str(self.patch_size)]
+            if self.artifact is not None:
+                command.extend(["--adapter", str(self.artifact)])
+            process = subprocess.run(command, cwd=Path(__file__).resolve().parents[1], capture_output=True,
+                                     text=True, errors="replace")
+            if process.returncode:
+                raise ValueError(f"Moirai worker failed: {process.stderr.strip()}")
+            with np.load(output, allow_pickle=False) as result:
+                values = result["quantiles"]
+                self.configuration["worker_packages"] = json.loads(result["packages"].item())
+        if values.shape != (len(batch), len(QUANTILE_COLUMNS), horizon) or not np.isfinite(values).all():
+            raise ValueError("Invalid Moirai forecast output")
+        return [dict(zip(QUANTILE_COLUMNS, row)) for row in values]
+
+
 # Model key (config.MODELS_REGISTRY) -> adapter class
 TSFM_ADAPTERS: dict[str, type[TSFMAdapter]] = {
     "chronos2": Chronos2Adapter,
     "timestral_209m": TimestralAdapter,
     "timesfm3": TimesFMAdapter,
+    "moirai": MoiraiAdapter,
 }
 
 

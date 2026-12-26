@@ -103,6 +103,19 @@ def load_forecaster(model_key: str, settings: BacktestSettings, base_revisions: 
         files = [artifact] if artifact.is_file() else sorted(p for p in artifact.rglob("*") if p.is_file())
         if not files:
             raise ValueError(f"Adapter files missing: {artifact}")
+        if family == "moirai":
+            forecaster = TSFM_ADAPTERS[family](
+                device=settings.device, artifact=artifact, name=f"{family} LoRA ({run_id})",
+                patch_size=record["patch_size"], pca_components=record.get("pca_components"),
+            )
+            forecaster.covariate_order = list(trained_with) if trained_with else None
+            forecaster.uses_covariates = bool(trained_with)
+            forecaster.configuration = {
+                "model_key": family, "run_id": run_id, "base_checkpoint": record["base_checkpoint"],
+                "base_revision": record["base_revision"], "adapter_sha256": {artifact.name: fingerprint(artifact)},
+                "training": record,
+            }
+            return forecaster
         if family == "chronos2":
             from tuning.train_chronos2 import load_lora_run
         elif family == "timesfm3":
@@ -141,6 +154,14 @@ def load_forecaster(model_key: str, settings: BacktestSettings, base_revisions: 
     if config.MODELS_REGISTRY.get(model_key, {}).get("type") == "tsfm":
         from src.models_tsfm import load_tsfm, TSFM_ADAPTERS
 
+        if model_key == "moirai":
+            model = config.MODELS_REGISTRY[model_key]
+            forecaster = load_tsfm(model_key, device=settings.device, pca_components=settings.pca_components)
+            forecaster.configuration = {
+                "model_key": model_key, "base_checkpoint": model["checkpoint"], "base_revision": model["revision"],
+                "patch_size": forecaster.patch_size, "num_samples": 100, "seed": 42,
+            }
+            return forecaster
         if base_revisions and model_key in base_revisions:
             from huggingface_hub import snapshot_download
             revision = base_revisions[model_key]
@@ -220,6 +241,9 @@ def run_backtest(dataset: Dataset, model_keys: list[str], settings: BacktestSett
         if key not in adapter_records:
             raise ValueError(f"Adapter run is missing or unverified: {key}")
         family = key.split(":", 2)[1]
+        if (family == "moirai" and family in run_keys
+                and adapter_records[key]["patch_size"] != config.MODELS_REGISTRY[family]["patch_size"]):
+            raise ValueError("Set the Moirai patch size in config.py to match the adapter for a paired comparison.")
         revision = adapter_records[key]["base_revision"]
         if family in base_revisions and base_revisions[family] != revision and family in run_keys:
             raise ValueError(f"Cannot pair one {family} zero-shot model with adapters from different base revisions")

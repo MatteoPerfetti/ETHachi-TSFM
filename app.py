@@ -160,7 +160,8 @@ def new_backtest_form(expanded: bool) -> None:
             covariates = st.multiselect("Weather inputs for rolling forecasts", list(dataset.weather.columns),
                                         default=[c for c in default if c in dataset.weather.columns],
                                         key=f"covariates_{target}")
-            st.caption("Selected weather is supplied at forecast time to models that support it. Clear the selection for wind-only forecasts. Historical future weather is an oracle, not an archived forecast.")
+            st.caption("Models use the weather runs available at issue time. Clear the selection for wind-only forecasts.")
+            st.caption("Moirai requires a separate Uni2TS environment. Set MOIRAI_PYTHON before starting Streamlit.")
             use_pca = st.checkbox("Condense the weather inputs with PCA", value=config.PCA_N_COMPONENTS is not None,
                                   help=f"config.PCA_N_COMPONENTS = {config.PCA_N_COMPONENTS}, for the zero-shot and traditional "
                                        "models. A LoRA adapter always gets the PCA setting it was trained with.")
@@ -571,7 +572,7 @@ def main() -> None:
     st.subheader("Selected comparison")
     st.markdown(run_caption(meta))
     if meta.get("settings", {}).get("covariates"):
-        st.warning("This comparison uses selected historical weather for future timestamps. Those values are not verified archived forecasts available at issue time; results are optimistic.")
+        st.caption("Check the weather source and issue dates before comparing runs. Older runs may use the latest forecast.")
     else:
         st.caption("No weather covariates were supplied for this comparison.")
     training_configs = {name: details.get("training") for name, details in meta.get("model_configs", {}).items()

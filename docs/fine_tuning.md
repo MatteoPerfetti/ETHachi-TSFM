@@ -5,10 +5,41 @@ You do not need this page to run the models: they work zero-shot, see the [READM
 Each trainer adds a small LoRA adapter to one foundation model, using Belgian wind generation. Training and evaluation
 are separate steps.
 
-> **Weather inputs:** on `main`, training with `--covariates config` reads the most recent weather forecast, while the
+> **Weather inputs for Chronos-2, Timestral and TimesFM-3:** on `main`, training with `--covariates config` reads the most recent weather forecast, while the
 > backtest reads the forecasts that were available at 09:00. The two differ, so adapters trained with weather do not see
 > the same inputs in training and evaluation. The branch `previous-runs-chronos` fixes this. Training on wind only is not
 > affected.
+
+## Moirai 1.1-R-Large
+
+Moirai runs in its own Python 3.12 environment. The main project stays on Python 3.14. Run these commands from the
+repository root in a POSIX shell. On Windows, use `.venv-moirai/Scripts/python.exe` and set `$env:MOIRAI_PYTHON`
+in PowerShell. Use the same terminal for the dashboard and evaluation.
+
+```bash
+uv venv --python 3.12 .venv-moirai
+export MOIRAI_PYTHON="$PWD/.venv-moirai/bin/python"
+uv pip install --python "$MOIRAI_PYTHON" torch==2.4.1 --index-url https://download.pytorch.org/whl/cpu
+uv pip install --python "$MOIRAI_PYTHON" -r requirements-moirai.txt
+"$MOIRAI_PYTHON" -c "from huggingface_hub import snapshot_download; import config; m=config.MODELS_REGISTRY['moirai']; snapshot_download(m['checkpoint'], revision=m['revision'])"
+uv run python evaluate_tsfm.py --model moirai --covariates config --start 2025-06-01T00:00:00Z --end 2025-06-02T00:00:00Z
+```
+
+Select **Moirai 1.1-R-Large (zero-shot)** under Models to compare in Streamlit. The model uses patch size 32,
+100 samples and CPU by default. It reads past and future weather through the same issue-time rules as the backtest.
+The trainer uses the current wind data and 28 configured weather columns. The earlier 2024?2025 experiment used
+seven DWD inputs and a different time split. Its adapters must be retrained for this data.
+
+```bash
+"$MOIRAI_PYTHON" -m tuning.train_moirai train --run-id moirai-example --context-days 3 --steps 2 --limit 1 --rank 16 --projections qkvo --extra-trainable var-bias --learning-rate 3e-4
+uv run python evaluate_tsfm.py --model moirai --adapter-run-id moirai-example --covariates config --context-steps 288 --start 2025-06-01T00:00:00Z --end 2025-06-02T00:00:00Z
+```
+
+The example checks training and reloading on a single validation issue. For a full run, choose a new ID, omit
+`--limit` and use `--steps 500 --context-days 30 --max-grad-norm 1`. The trainer masks held-out target values
+on the first seven issue days of each month with complete history and selects the lowest 39-hour validation RMSE.
+Use `--covariates none` for wind only or `--final-learning-rate 1e-5` for exponential decay. PCA is supported
+for zero-shot through the shared evaluator. The Moirai trainer uses raw inputs.
 
 ## 1. Download the weights
 

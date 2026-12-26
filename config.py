@@ -28,6 +28,14 @@ MODELS_REGISTRY = {
         "checkpoint": "mistralai/Timestral-209M",
         "provider": "mistral",
     },
+    "moirai": {
+        "type": "tsfm",
+        "name": "Moirai 1.1-R-Large (zero-shot)",
+        "checkpoint": "Salesforce/moirai-1.1-R-large",
+        "revision": "d144331c5a18e986a9828e7378994b39e209d466",
+        "provider": "salesforce",
+        "patch_size": 32,
+    },
     "timesfm3": {
         "type": "tsfm",
         "checkpoint": "google/timesfm-3.0-pytorch",
