@@ -12,6 +12,13 @@ COVARIATES = [f"c{k}" for k in range(1, 8)]          # sorted order = row order 
 OFFSET = 100_000                                     # covariate k = time index + k * OFFSET
 
 
+@pytest.fixture
+def calendar_2024(monkeypatch):
+    """The synthetic covariate series and expected held-out weeks cover calendar year 2024."""
+    monkeypatch.setattr(config, "TRAIN_START", "2024-01-01T00:00:00Z")
+    monkeypatch.setattr(config, "TRAIN_END", "2024-12-31T23:45:00Z")
+
+
 def synthetic(start="2024-01-01", end="2025-01-01"):
     """Target = time index (0, 1, 2, ...), covariate k = time index + k * OFFSET: values identify their timestamp."""
     index = pd.date_range(start, end, freq="15min", tz="UTC", inclusive="left")
@@ -40,7 +47,7 @@ def test_inputs_have_chronos_schema_and_december_windows():
         np.testing.assert_array_equal(window["past_covariates"]["c3"], window["target"] + 3 * OFFSET)
 
 
-def test_held_out_weeks_validate_with_30_days_and_hide_their_forecasts_from_training():
+def test_held_out_weeks_validate_with_30_days_and_hide_their_forecasts_from_training(calendar_2024):
     target, weather = synthetic(start="2024-01-01", end="2025-01-01")
     context, horizon, validation_context = 96, 156, 2880
     training, validation, origins = build_covariate_inputs(target, weather, context, horizon, COVARIATES,
@@ -67,7 +74,7 @@ def test_held_out_weeks_validate_with_30_days_and_hide_their_forecasts_from_trai
     assert np.isfinite(series[[first_hidden - 1, last_hidden + 1]]).all()
 
 
-def test_weeks_loss_keeps_the_real_target_and_marks_the_same_forecasts_in_a_loss_mask():
+def test_weeks_loss_keeps_the_real_target_and_marks_the_same_forecasts_in_a_loss_mask(calendar_2024):
     target, weather = synthetic(start="2024-01-01", end="2025-01-01")
     args = (target, weather, 96, 156, COVARIATES)
     hidden_training, hidden_validation, hidden_origins = build_covariate_inputs(
@@ -103,7 +110,7 @@ def test_timestral_weeks_loss_batches_have_real_contexts_and_no_held_out_labels(
     assert label_windows({"target": values}, context, horizon) is None
 
 
-def test_missing_values_in_training_period_raise():
+def test_missing_values_in_training_period_raise(calendar_2024):
     target, weather = synthetic()
     weather.iloc[500, 2] = np.nan
     with pytest.raises(ValueError, match="missing values"):
@@ -352,7 +359,7 @@ def test_timesfm_adapter_picks_covariates_by_name_in_the_training_order():
     np.testing.assert_array_equal(known(trained[::-1], None)[:, 0], [200, 100, 0])   # zero-shot: request order
 
 
-def test_pca_training_inputs_use_the_components_the_backtest_fits():
+def test_pca_training_inputs_use_the_components_the_backtest_fits(calendar_2024):
     from src.pca import fit_covariate_pca
 
     target, weather = synthetic()
